@@ -1,0 +1,78 @@
+---
+title: "LangChain에서 Ace Data Cloud 사용하기"
+description: "Platform API guide - Ace Data Cloud"
+---
+
+LangChain의 Python `langchain-openai` 패키지는 `ChatOpenAI`를 제공하며, Ace Data Cloud의 OpenAI 호환 Chat Completions 인터페이스를 통해 대화 모델을 호출할 수 있습니다. 연동하려면 Token, 모델, Base URL만 지정하면 되며, 별도의 Ace Data Cloud LangChain 패키지를 설치할 필요가 없습니다.
+
+## Token과 의존성 준비
+
+Python 3.10 이상 버전을 사용하세요. [애플리케이션 목록](https://platform.acedata.cloud/console/applications?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_api_key)에 로그인하고 **범용 애플리케이션**을 열어 **API KEY** 오른쪽의 복사 버튼을 클릭하세요.
+
+![Ace Data Cloud API Key 가져오기](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+LangChain의 호출 범위를 별도로 제한해야 할 때는 범용 애플리케이션의 **키 관리**에서 Key를 새로 만들 수 있습니다. 호출 전에 권한, 한도, 잔액을 확인하세요.
+
+`Bearer ` 접두사 없이 원본 Token을 복사하세요. `platform-...` 계정 관리 Token은 모델 호출용 애플리케이션 키를 대체할 수 없습니다. Token을 코드에 작성하거나 저장소에 커밋하지 마세요. 먼저 독립된 환경을 만든 다음 의존성을 설치할 수 있습니다.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install 'langchain-openai==1.7.0'
+export ACEDATACLOUD_API_TOKEN='你的 Token'
+```
+
+Windows PowerShell에서는 `.venv\Scripts\Activate.ps1`로 환경을 활성화하고 `$env:ACEDATACLOUD_API_TOKEN='你的 Token'`으로 키를 설정하세요. 아래의 동기 대화는 요금이 부과될 수 있는 요청을 한 번 제출합니다. 스트리밍 및 도구 예제는 별도로 실행해야 합니다.
+
+## 동기 대화
+
+```python
+import os
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    api_key=os.environ["ACEDATACLOUD_API_TOKEN"],
+    base_url="https://api.acedata.cloud/v1",
+    use_responses_api=False,
+    stream_usage=False,
+    max_retries=0,
+    timeout=60,
+)
+
+reply = llm.invoke("用一句话介绍 LangChain。")
+print(reply.content)
+print(reply.usage_metadata)
+print(reply.response_metadata.get("id"))
+```
+
+Base URL은 `/v1`로 끝나야 하며, `ChatOpenAI`는 자동으로 `/v1/chat/completions`에 요청하고 `Bearer` 인증 헤더도 자동으로 추가합니다. `use_responses_api=False`는 Chat Completions를 사용하도록 고정합니다. 일부 모델 이름 때문에 LangChain이 다른 API를 자동으로 선택할 수 있습니다. 예제는 기본적으로 `gpt-4o-mini`를 사용하며, 다른 모델은 [모델 목록 및 현재 가격](https://platform.acedata.cloud/models?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_pricing)과 현재 사용 가능한 권한을 확인하세요.
+
+## 스트리밍 출력
+
+```python
+for chunk in llm.stream("从一数到三。"):
+    if isinstance(chunk.content, str):
+        print(chunk.content, end="", flush=True)
+print()
+```
+
+선택한 모델이 OpenAI의 `stream_options.include_usage`를 지원한다면 초기화 매개변수를 `stream_usage=True`로 변경하여 스트림 끝에서 token 사용량을 요청할 수 있습니다. 스트리밍 응답에 사용량이 없으면 콘솔에서 호출 기록을 확인하세요.
+
+## 도구 호출
+
+`ChatOpenAI.bind_tools()`는 표준 OpenAI 도구 정의를 도구 호출을 지원하는 모델에 보낼 수 있습니다. 모델이 도구 호출을 반환하면 애플리케이션은 도구를 실행한 다음 결과를 `ToolMessage`로 모델에 다시 전달해야 합니다. 완전한 실행 예제는 [SDK 저장소의 LangChain 예제](https://github.com/AceDataCloud/SDK/tree/main/examples/langchain)를 참조하세요. 여기서 `--mode tools`는 로컬 덧셈 도구와 전체 과정을 보여 줍니다. 도구 선택과 최종 답변에서 각각 API를 한 번씩 호출하므로, 총 두 번의 유료 요청이 발생합니다. 도구 호출 지원 여부는 모델마다 다를 수 있습니다.
+
+## 사용량, 요금 및 오류
+
+`reply.usage_metadata`는 응답의 token 통계이며, **차감된 Credits가 아닙니다**. `reply.response_metadata["id"]`는 API 응답 ID이며 문제를 조사할 때 참조할 수 있습니다. 실제 차감액은 [사용 내역](https://platform.acedata.cloud/console/usages?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_usage)을 확인하세요. 예제에서는 실패 시 LangChain이 요금이 부과될 수 있는 요청을 자동으로 다시 제출하지 않도록 `max_retries=0`을 설정합니다. 재시도나 Agent 루프를 직접 추가할 때는 매번 사용량을 확인해야 합니다.
+
+| 결과       | 확인할 사항                              |
+| -------- | --------------------------------- |
+| 401      | Token이 유효한지, 불필요한 `Bearer ` 접두사를 붙여 넣었는지 확인하세요. |
+| 403      | 오류 내용과 함께 잔액, 권한 또는 콘텐츠 정책을 확인하세요.               |
+| 429      | 요청이 제한되었으므로 기다린 후 재시도 여부를 결정하세요.                  |
+| 404      | Base URL의 `/v1`과 모델 ID를 확인하세요.      |
+| 5xx / 시간 초과 | 결과가 불확실한 호출을 재시도하기 전에 사용 내역을 먼저 확인하세요.             |
+
+이 방식은 OpenAI Chat Completions 표준 필드에 적용됩니다. LangChain의 `ChatOpenAI`는 서비스 고유의 응답 필드가 유지되는 것을 보장하지 않습니다. 이미지, 비디오, 음악 등의 비동기 작업도 이 대화 어댑터를 통해 호출하지 않습니다. [LangChain ChatOpenAI 문서](https://docs.langchain.com/oss/python/integrations/chat/openai)와 [Chat Completions 호환성 설명](https://docs.langchain.com/oss/python/integrations/chat#chat-completions-api)을 참조하세요.

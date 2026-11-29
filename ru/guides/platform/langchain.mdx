@@ -1,0 +1,78 @@
+---
+title: "Использование Ace Data Cloud в LangChain"
+description: "Platform API guide - Ace Data Cloud"
+---
+
+Пакет Python `langchain-openai` для LangChain предоставляет `ChatOpenAI`, который позволяет вызывать диалоговые модели через совместимый с OpenAI интерфейс Chat Completions от Ace Data Cloud. Для подключения достаточно указать токен, модель и Base URL; устанавливать дополнительный пакет Ace Data Cloud для LangChain не требуется.
+
+## Подготовка токена и зависимостей
+
+Используйте Python 3.10 или более поздней версии. Войдите в систему, откройте [список приложений](https://platform.acedata.cloud/console/applications?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_api_key), выберите **универсальное приложение** и нажмите кнопку копирования справа от **API KEY**.
+
+![Получение API Key Ace Data Cloud](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+Если необходимо отдельно ограничить область вызовов LangChain, можно создать новый ключ в разделе **управления ключами** универсального приложения. Перед вызовом проверьте разрешения, лимиты и баланс.
+
+Скопируйте исходный токен без префикса `Bearer `. Токен управления учётной записью `platform-...` не может заменить ключ приложения для вызова моделей. Не записывайте токен в код и не отправляйте его в репозиторий. Перед установкой зависимостей можно создать отдельное окружение:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install 'langchain-openai==1.7.0'
+export ACEDATACLOUD_API_TOKEN='你的 Token'
+```
+
+В Windows PowerShell используйте `.venv\Scripts\Activate.ps1` для активации окружения и `$env:ACEDATACLOUD_API_TOKEN='你的 Token'` для установки ключа. Приведённый ниже синхронный диалог отправляет один запрос, за который может взиматься плата; примеры потоковой передачи и вызова инструментов необходимо запускать отдельно.
+
+## Синхронный диалог
+
+```python
+import os
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    api_key=os.environ["ACEDATACLOUD_API_TOKEN"],
+    base_url="https://api.acedata.cloud/v1",
+    use_responses_api=False,
+    stream_usage=False,
+    max_retries=0,
+    timeout=60,
+)
+
+reply = llm.invoke("用一句话介绍 LangChain。")
+print(reply.content)
+print(reply.usage_metadata)
+print(reply.response_metadata.get("id"))
+```
+
+Base URL должен заканчиваться на `/v1`; `ChatOpenAI` автоматически отправляет запрос к `/v1/chat/completions`, а также автоматически добавляет заголовок авторизации `Bearer`. Параметр `use_responses_api=False` обеспечивает использование Chat Completions; некоторые имена моделей могут привести к тому, что LangChain автоматически выберет другой API. В примере по умолчанию используется `gpt-4o-mini`; при выборе других моделей ориентируйтесь на [каталог моделей и актуальные цены](https://platform.acedata.cloud/models?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_pricing), а также на текущие доступные разрешения.
+
+## Потоковый вывод
+
+```python
+for chunk in llm.stream("从一数到三。"):
+    if isinstance(chunk.content, str):
+        print(chunk.content, end="", flush=True)
+print()
+```
+
+Если выбранная модель поддерживает `stream_options.include_usage` от OpenAI, можно изменить параметр инициализации на `stream_usage=True`, чтобы запросить сведения о расходе токенов в конце потока. Если в потоковом ответе нет сведений о расходе, проверьте историю вызовов в консоли.
+
+## Вызов инструментов
+
+`ChatOpenAI.bind_tools()` позволяет отправлять стандартные определения инструментов OpenAI моделям, поддерживающим вызов инструментов. После того как модель вернёт вызов инструмента, приложение должно выполнить инструмент, а затем передать результат обратно модели в виде `ToolMessage`. Полный исполняемый пример см. в [примере LangChain в репозитории SDK](https://github.com/AceDataCloud/SDK/tree/main/examples/langchain). В нём `--mode tools` демонстрирует локальный инструмент сложения и полный цикл; для выбора инструмента и получения окончательного ответа API вызывается по одному разу, всего два тарифицируемых запроса. Поддержка вызова инструментов может различаться у разных моделей.
+
+## Использование, тарификация и ошибки
+
+`reply.usage_metadata` содержит статистику токенов в ответе, а **не списанные Credits**. `reply.response_metadata["id"]` — это ID ответа API, который можно указать при устранении неполадок; фактические списания проверяйте в [истории использования](https://platform.acedata.cloud/console/usages?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_usage). В примере задано `max_retries=0`, чтобы LangChain не отправлял автоматически повторные запросы, за которые может взиматься плата, при возникновении ошибки; если вы самостоятельно добавляете повторные попытки или циклы агента, проверяйте расход после каждого вызова.
+
+| Результат | Что проверить |
+| -------- | --------------------------------- |
+| 401      | Действителен ли токен и не вставлен ли лишний префикс `Bearer `. |
+| 403      | Проверьте баланс, разрешения или политику в отношении контента с учётом сообщения об ошибке. |
+| 429      | Достигнут лимит запросов; подождите, прежде чем решать, повторять ли попытку. |
+| 404      | Проверьте `/v1` в Base URL и ID модели. |
+| 5xx / тайм-аут | Перед повтором вызова с неопределённым результатом проверьте историю использования. |
+
+Этот способ применим к стандартным полям OpenAI Chat Completions. `ChatOpenAI` в LangChain не гарантирует сохранение специфичных для сервиса полей ответа; асинхронные задачи, такие как работа с изображениями, видео и музыкой, также не вызываются через этот диалоговый адаптер. См. [документацию LangChain ChatOpenAI](https://docs.langchain.com/oss/python/integrations/chat/openai) и [описание совместимости с Chat Completions](https://docs.langchain.com/oss/python/integrations/chat#chat-completions-api).

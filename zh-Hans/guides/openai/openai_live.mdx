@@ -1,16 +1,48 @@
 ---
-title: "GPT-Live 实时语音对话"
+title: "OpenAI Live API 申请及使用"
 description: "OpenAI generation 集成指南 - Ace Data Cloud"
 ---
 
-GPT-Live 支持边听边说、双向字幕和后台任务。Studio 的 ChatGPT 语音通话使用 `gpt-live-1` 处理语音，复杂问题继续由当前选择的聊天模型处理。
+OpenAI Live API 使用 `gpt-live-1` 提供实时语音对话，支持边听边说、双向字幕和后台任务委派。本文介绍从获取 API Token、配置会话到收发音频和结束通话的完整接入流程。
 
-## 连接
+## 申请流程
 
-使用平台 API Token 连接 `wss://realtime.acedata.cloud/v1/live/sessions`。Studio 或聊天服务凭据使用 `wss://realtime.acedata.cloud/aichat2/live`。服务器通过 `Authorization: Bearer <token>` 鉴权；浏览器通过 WebSocket 子协议传递凭据，避免写入 URL：
+1. 打开 [Ace Data Cloud 控制台](https://platform.acedata.cloud/console/applications)，登录后打开**通用应用**，点击 **API KEY** 一栏右侧的复制按钮。
+2. 将 Token 保存在自己的服务端环境变量中。一个通用 API Token 即可调用平台各服务；如果使用限定服务的凭据，请确认已获得 OpenAI Live API 的调用权限。
+3. 确认账户有可用额度；额度不足时点击「充值」按钮即可。
+
+![获取 Ace Data Cloud API Key](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+> 完整参数文档：[OpenAI Live API](https://platform.acedata.cloud/documents/openai-live)。浏览器应用应使用受限凭据，避免把长期有效的 API Token 硬编码到前端。
+
+## 基本使用
+
+### 填写会话参数
+
+打开 [OpenAI Live API 参数页](https://platform.acedata.cloud/documents/openai-live)，选择或填写 `authorization`，再编辑请求体中的 `session.start` 消息。右侧的 JavaScript 和 Python 示例会随参数更新。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `type` | string | 首条消息固定为 `session.start`。 |
+| `session` | object | 必填，会话配置。 |
+| `session.model` | string | 模型，固定为 `gpt-live-1`。 |
+| `session.instructions` | string | 可选，语音助手的行为与回答要求。 |
+| `session.audio.format` | object | 音频格式，固定为 `{"type":"audio/pcm","rate":24000}`，即 24 kHz 单声道 PCM16。 |
+| `session.audio.output.voice` | string | 可选，在开始通话时选择音色，默认 `marin`；支持的音色见参数页。 |
+| `session.delegation` | object | 后台任务委派方式，固定为 `{"type":"client"}`，由您的应用处理后台任务。 |
+| `session.store` | boolean | 是否保存录音，当前固定为 `false`。 |
+
+此接口通过 WebSocket 收发 JSON 消息。HTTP GET 只用于建立连接，页面中的请求体是连接成功后发送的首条 WebSocket 消息。点击「连接」会建立会话并发送该消息；音频采集与播放需要在您的应用中实现。
+
+### 建立连接
+
+通用或 OpenAI 服务凭据使用 `wss://realtime.acedata.cloud/v1/live/sessions`；聊天服务凭据使用 `wss://realtime.acedata.cloud/aichat2/live`。服务器通过请求头 `Authorization: Bearer <token>` 鉴权。浏览器使用 WebSocket 子协议 `live` 和 `acedata-token.<token>` 传递凭据。
+
+下面以通用 API Token 为例。将 `<YOUR_API_TOKEN>` 替换为获取的 Token：
 
 ```javascript
-const socket = new WebSocket('wss://realtime.acedata.cloud/aichat2/live', [
+const token = '<YOUR_API_TOKEN>';
+const socket = new WebSocket('wss://realtime.acedata.cloud/v1/live/sessions', [
   'live', `acedata-token.${token}`
 ]);
 socket.onopen = () => socket.send(JSON.stringify({
@@ -23,24 +55,64 @@ socket.onopen = () => socket.send(JSON.stringify({
     store: false
   }
 }));
+
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'session.started') {
+    console.log('会话已开始，可以发送音频');
+  } else if (event.type === 'session.input_transcript.delta' ||
+             event.type === 'session.output_transcript.delta') {
+    console.log(event.type, event.delta);
+  } else if (event.type === 'session.output_audio.delta') {
+    // 将 event.delta 的 Base64 解码为 PCM16，按顺序加入音频播放队列。
+  } else if (event.type === 'session.closed') {
+    console.log('最终用量', event.usage);
+    socket.close();
+  } else if (event.type === 'error') {
+    console.error(event.error);
+  }
+};
 ```
 
-等待 `session.started` 后连续发送 `session.input_audio.append`，其中 `audio` 是 24 kHz、单声道、16 位小端 PCM 原始音频的 Base64，不包含 WAV 文件头。按实际采样速度发送音频，静音片段也要保持连续。
+### 发送音频与接收结果
+
+等待 `session.started` 后连续发送 `session.input_audio.append`，其中 `audio` 是 24 kHz、单声道、16 位小端 PCM 原始音频的 Base64，不包含 WAV 文件头。例如，应用每次采集到一段音频后发送：
+
+```javascript
+function sendAudio(base64Pcm16) {
+  socket.send(JSON.stringify({
+    type: 'session.input_audio.append',
+    audio: base64Pcm16
+  }));
+}
+```
+
+按实际采样速度发送音频，静音片段也要保持连续。
 
 按顺序播放 `session.output_audio.delta.delta`。用户和助手字幕分别来自 `session.input_transcript.delta` 与 `session.output_transcript.delta`，保留每段 `delta`、`start_ms`、`end_ms`；双方字幕可能同时增长。Live 没有逐条语音回复结束事件，应根据本地播放队列更新“正在回答”状态。
 
-## 后台任务
+## 后台任务委派
 
 当前支持 `client` 委派模式。收到 `session.delegation.created` 后，应用根据语音字幕和已保存上下文调用自己的后台，并通过 `session.thinking.append` 或 `session.commentary.append` 返回结果，携带对应的 `delegation_id` 和最多 500 token 的纯文本 `content`。结果应来自已完成的后台操作；语音被打断不表示后台任务已取消。
 
 暂不支持托管 Responses 委派、录音存储、`session.update`、会话恢复或自动重连。模型固定为 `gpt-live-1`，音频固定为 24 kHz PCM16，音色在开始通话时选择。旧的 Realtime API 仍可使用。
 
-## 计费与结束通话
+## 结束通话
+
+结束时发送以下消息，继续接收，直到收到 `session.closed`，再关闭连接并释放麦克风：
+
+```javascript
+socket.send(JSON.stringify({ type: 'session.close' }));
+```
+
+强制断开可能导致最终用量未确认，界面应明确报告。余额不足、计费失败或达到会话限制时，连接会结束。默认单次通话最多 30 分钟。
+
+## 计费说明
 
 语音按活跃会话时长计费：**0.01 Credits/秒，即 0.6 Credits/分钟**，不按整分钟向上取整。用户说话、助手说话、静音、双方沉默和等待后台任务的时间均计费。后台模型或工具调用按对应 API 另行计费。Credits 对应的美元价格取决于充值套餐，以控制台当前价格为准。
 
 `session.usage.updated.usage.seconds` 是累计用量。例如先收到 12 秒、再收到 15 秒，总计为 15 秒。平台只结算新增时长，不重复累加快照。
 
-结束时发送 `session.close`，继续接收，直到收到 `session.closed`，再关闭连接并释放麦克风。强制断开可能导致最终用量未确认，界面应明确报告。余额不足、计费失败或达到会话限制时，连接会结束。默认单次通话最多 30 分钟。
+## 错误处理
 
-参数错误通过 `error` 事件返回；`error.client_event_id` 对应失败命令。启动失败应停止录音并展示错误，避免重复请求产生新费用。
+参数错误通过 `error` 事件返回；`error.client_event_id` 对应失败命令。启动失败应停止录音并展示错误，避免重复请求产生新费用。凭据无效时，检查 Token 是否完整、是否具备对应服务权限，以及所用连接地址是否与凭据类型匹配。

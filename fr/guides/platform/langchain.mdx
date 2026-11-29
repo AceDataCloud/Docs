@@ -1,0 +1,78 @@
+---
+title: "Utiliser Ace Data Cloud dans LangChain"
+description: "Platform API guide - Ace Data Cloud"
+---
+
+Le paquet Python `langchain-openai` de LangChain fournit `ChatOpenAI`, qui permet d’appeler des modèles conversationnels via l’interface Chat Completions d’Ace Data Cloud compatible avec OpenAI. Pour l’intégration, il suffit de spécifier le Token, le modèle et la Base URL, sans installer de paquet LangChain supplémentaire d’Ace Data Cloud.
+
+## Préparer le Token et les dépendances
+
+Utilisez Python 3.10 ou une version plus récente. Connectez-vous à la [liste des applications](https://platform.acedata.cloud/console/applications?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_api_key), ouvrez l’**application générale**, puis cliquez sur le bouton de copie à droite de **API KEY**.
+
+![Obtenir la clé API Ace Data Cloud](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+Si vous devez limiter séparément la portée des appels LangChain, vous pouvez créer une autre clé dans **Gestion des clés** de l’application générale. Vérifiez les autorisations, les limites et le solde avant tout appel.
+
+Copiez le Token brut, sans le préfixe `Bearer `. Un Token de gestion de compte `platform-...` ne peut pas remplacer la clé d’application utilisée pour appeler les modèles. N’inscrivez pas le Token dans le code et ne le soumettez pas au dépôt. Vous pouvez d’abord créer un environnement distinct, puis installer les dépendances :
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install 'langchain-openai==1.7.0'
+export ACEDATACLOUD_API_TOKEN='你的 Token'
+```
+
+Dans Windows PowerShell, utilisez `.venv\Scripts\Activate.ps1` pour activer l’environnement et `$env:ACEDATACLOUD_API_TOKEN='你的 Token'` pour définir la clé. L’exemple de conversation synchrone ci-dessous soumet une requête susceptible d’être facturée ; les exemples de streaming et d’outils doivent être exécutés séparément.
+
+## Conversation synchrone
+
+```python
+import os
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    api_key=os.environ["ACEDATACLOUD_API_TOKEN"],
+    base_url="https://api.acedata.cloud/v1",
+    use_responses_api=False,
+    stream_usage=False,
+    max_retries=0,
+    timeout=60,
+)
+
+reply = llm.invoke("用一句话介绍 LangChain。")
+print(reply.content)
+print(reply.usage_metadata)
+print(reply.response_metadata.get("id"))
+```
+
+La Base URL doit se terminer par `/v1` ; `ChatOpenAI` envoie automatiquement les requêtes à `/v1/chat/completions` et ajoute automatiquement l’en-tête d’authentification `Bearer`. `use_responses_api=False` impose l’utilisation de Chat Completions ; certains noms de modèles peuvent amener LangChain à choisir automatiquement une autre API. L’exemple utilise `gpt-4o-mini` par défaut ; pour les autres modèles, consultez le [catalogue des modèles et les tarifs actuels](https://platform.acedata.cloud/models?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_pricing) ainsi que les autorisations actuellement disponibles.
+
+## Sortie en streaming
+
+```python
+for chunk in llm.stream("从一数到三。"):
+    if isinstance(chunk.content, str):
+        print(chunk.content, end="", flush=True)
+print()
+```
+
+Si le modèle choisi prend en charge `stream_options.include_usage` d’OpenAI, vous pouvez remplacer le paramètre d’initialisation par `stream_usage=True` afin de demander les statistiques d’utilisation des tokens à la fin du flux. Si la réponse en streaming ne contient pas ces statistiques, consultez l’historique des appels dans la console.
+
+## Appel d’outils
+
+`ChatOpenAI.bind_tools()` permet d’envoyer des définitions d’outils OpenAI standard aux modèles qui prennent en charge l’appel d’outils. Une fois que le modèle renvoie un appel d’outil, l’application doit exécuter l’outil, puis renvoyer le résultat au modèle sous forme de `ToolMessage`. Un exemple complet et exécutable est disponible dans [l’exemple LangChain du dépôt SDK](https://github.com/AceDataCloud/SDK/tree/main/examples/langchain). L’option `--mode tools` y illustre un outil local d’addition et le cycle complet ; la sélection de l’outil et la réponse finale appellent chacune l’API une fois, soit deux requêtes facturées au total. La prise en charge des appels d’outils peut varier selon le modèle.
+
+## Utilisation, facturation et erreurs
+
+`reply.usage_metadata` contient les statistiques de tokens de la réponse, **et non les Credits débités**. `reply.response_metadata["id"]` est l’ID de la réponse API, qui peut être mentionné lors du diagnostic d’un problème ; pour les frais réellement débités, consultez l’[historique d’utilisation](https://platform.acedata.cloud/console/usages?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_usage). L’exemple définit `max_retries=0` pour éviter que LangChain ne soumette automatiquement une nouvelle requête susceptible d’être facturée en cas d’échec ; si vous ajoutez vous-même des tentatives ou une boucle Agent, vérifiez l’utilisation à chaque appel.
+
+| Résultat       | Points à vérifier |
+| -------- | --------------------------------- |
+| 401      | Vérifiez si le Token est valide et si un préfixe `Bearer ` superflu a été collé. |
+| 403      | Vérifiez le solde, les autorisations ou la politique de contenu en fonction du message d’erreur. |
+| 429      | Une limite de débit a été atteinte ; attendez avant de décider s’il faut réessayer. |
+| 404      | Vérifiez `/v1` dans la Base URL et l’ID du modèle. |
+| 5xx / délai dépassé | Consultez d’abord l’historique d’utilisation avant de réessayer un appel dont le résultat est incertain. |
+
+Cette méthode s’applique aux champs standard d’OpenAI Chat Completions. Le `ChatOpenAI` de LangChain ne garantit pas la conservation des champs de réponse propres au service ; les tâches asynchrones telles que les images, les vidéos et la musique ne sont pas non plus appelées via cet adaptateur de conversation. Consultez la [documentation LangChain ChatOpenAI](https://docs.langchain.com/oss/python/integrations/chat/openai) et les [explications sur la compatibilité Chat Completions](https://docs.langchain.com/oss/python/integrations/chat#chat-completions-api).

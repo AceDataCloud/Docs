@@ -1,0 +1,78 @@
+---
+title: "在 LangChain 中使用 Ace Data Cloud"
+description: "Platform 集成指南 - Ace Data Cloud"
+---
+
+LangChain 的 Python `langchain-openai` 包提供 `ChatOpenAI`，可通过 Ace Data Cloud 的 OpenAI 兼容 Chat Completions 接口调用对话模型。接入只需指定 Token、模型和 Base URL，无需安装额外的 Ace Data Cloud LangChain 包。
+
+## 准备 Token 和依赖
+
+使用 Python 3.10 或更新版本。登录[应用列表](https://platform.acedata.cloud/console/applications?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_api_key)，打开**通用应用**，点击 **API KEY** 右侧的复制按钮。
+
+![获取 Ace Data Cloud API Key](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+需要单独限制 LangChain 的调用范围时，可在通用应用的**管理密钥**中另建 Key。调用前检查权限、限额和余额。
+
+复制原始 Token，不带 `Bearer ` 前缀。`platform-...` 账户管理 Token 不能替代调用模型的应用密钥。不要把 Token 写进代码或提交到仓库。可以先创建独立环境再安装依赖：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install 'langchain-openai==1.7.0'
+export ACEDATACLOUD_API_TOKEN='你的 Token'
+```
+
+Windows PowerShell 中用 `.venv\Scripts\Activate.ps1` 激活环境，并用 `$env:ACEDATACLOUD_API_TOKEN='你的 Token'` 设置密钥。下方同步对话提交一次可能计费的请求；流式与工具示例需要另外运行。
+
+## 同步对话
+
+```python
+import os
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    api_key=os.environ["ACEDATACLOUD_API_TOKEN"],
+    base_url="https://api.acedata.cloud/v1",
+    use_responses_api=False,
+    stream_usage=False,
+    max_retries=0,
+    timeout=60,
+)
+
+reply = llm.invoke("用一句话介绍 LangChain。")
+print(reply.content)
+print(reply.usage_metadata)
+print(reply.response_metadata.get("id"))
+```
+
+Base URL 应以 `/v1` 结尾，`ChatOpenAI` 会自动请求 `/v1/chat/completions`，也会自动添加 `Bearer` 鉴权头。`use_responses_api=False` 固定使用 Chat Completions；部分模型名可能让 LangChain 自动选择另一种 API。示例默认使用 `gpt-4o-mini`，其他模型请以[模型目录与当前价格](https://platform.acedata.cloud/models?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_pricing)和当前可用权限为准。
+
+## 流式输出
+
+```python
+for chunk in llm.stream("从一数到三。"):
+    if isinstance(chunk.content, str):
+        print(chunk.content, end="", flush=True)
+print()
+```
+
+若所选模型支持 OpenAI 的 `stream_options.include_usage`，可把初始化参数改为 `stream_usage=True`，以请求流末尾的 token 用量。流式响应没有用量时，请到控制台查看调用记录。
+
+## 工具调用
+
+`ChatOpenAI.bind_tools()` 可把标准 OpenAI 工具定义发送给支持工具调用的模型。模型返回工具调用后，应用需要执行工具，再把结果作为 `ToolMessage` 传回模型。完整的可运行示例见 [SDK 仓库的 LangChain 示例](https://github.com/AceDataCloud/SDK/tree/main/examples/langchain)。其中 `--mode tools` 演示本地加法工具和完整回路；工具选择和最终回答各调用一次 API，合计两次计费请求。不同模型对工具调用的支持可能不同。
+
+## 用量、计费与错误
+
+`reply.usage_metadata` 是响应中的 token 统计，**不是扣费 Credits**。`reply.response_metadata["id"]` 是 API 响应 ID，可在排查问题时引用；实际扣费请以[使用历史](https://platform.acedata.cloud/console/usages?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_usage)为准。示例设置 `max_retries=0`，避免 LangChain 在失败时自动再次提交可能计费的请求；自行添加重试或 Agent 循环时，应逐次核对用量。
+
+| 结果 | 检查方向 |
+| --- | --- |
+| 401 | Token 是否有效、是否粘贴了多余的 `Bearer ` 前缀。 |
+| 403 | 结合错误内容检查余额、权限或内容策略。 |
+| 429 | 遇到限流，等待后再决定是否重试。 |
+| 404 | 核对 Base URL 中的 `/v1` 和模型 ID。 |
+| 5xx / 超时 | 在重试不确定结果的调用前，先查看使用历史。 |
+
+此方式适用于 OpenAI Chat Completions 标准字段。LangChain 的 `ChatOpenAI` 不保证保留服务特有的响应字段；图像、视频、音乐等异步任务也不通过这个对话适配器调用。参考 [LangChain ChatOpenAI 文档](https://docs.langchain.com/oss/python/integrations/chat/openai) 和 [Chat Completions 兼容说明](https://docs.langchain.com/oss/python/integrations/chat#chat-completions-api)。

@@ -1,0 +1,78 @@
+---
+title: "LangChain で Ace Data Cloud を使用する"
+description: "Platform API guide - Ace Data Cloud"
+---
+
+LangChain の Python `langchain-openai` パッケージは `ChatOpenAI` を提供しており、Ace Data Cloud の OpenAI 互換 Chat Completions インターフェースを通じて対話モデルを呼び出せます。接続には Token、モデル、Base URL を指定するだけで、追加の Ace Data Cloud LangChain パッケージをインストールする必要はありません。
+
+## Token と依存関係の準備
+
+Python 3.10 以降を使用してください。[アプリケーション一覧](https://platform.acedata.cloud/console/applications?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_api_key)にログインし、**汎用アプリケーション**を開いて、**API KEY** の右側にあるコピーボタンをクリックします。
+
+![Ace Data Cloud API Key の取得](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+LangChain の呼び出し範囲を個別に制限する必要がある場合は、汎用アプリケーションの**キー管理**で別の Key を作成できます。呼び出し前に権限、上限、残高を確認してください。
+
+`Bearer ` プレフィックスを付けずに、元の Token をコピーしてください。`platform-...` アカウント管理 Token は、モデルの呼び出しに使用するアプリケーションキーの代わりにはなりません。Token をコードに書き込んだり、リポジトリにコミットしたりしないでください。先に独立した環境を作成してから依存関係をインストールできます。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install 'langchain-openai==1.7.0'
+export ACEDATACLOUD_API_TOKEN='你的 Token'
+```
+
+Windows PowerShell では `.venv\Scripts\Activate.ps1` で環境を有効化し、`$env:ACEDATACLOUD_API_TOKEN='あなたの Token'` でキーを設定します。以下の同期対話では、課金される可能性のあるリクエストが 1 回送信されます。ストリーミングとツールの例は別途実行する必要があります。
+
+## 同期対話
+
+```python
+import os
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    api_key=os.environ["ACEDATACLOUD_API_TOKEN"],
+    base_url="https://api.acedata.cloud/v1",
+    use_responses_api=False,
+    stream_usage=False,
+    max_retries=0,
+    timeout=60,
+)
+
+reply = llm.invoke("用一句话介绍 LangChain。")
+print(reply.content)
+print(reply.usage_metadata)
+print(reply.response_metadata.get("id"))
+```
+
+Base URL は `/v1` で終わる必要があり、`ChatOpenAI` は自動的に `/v1/chat/completions` にリクエストを送信し、`Bearer` 認証ヘッダーも自動的に追加します。`use_responses_api=False` は Chat Completions の使用を固定します。一部のモデル名では、LangChain が別の API を自動的に選択する場合があります。この例ではデフォルトで `gpt-4o-mini` を使用します。その他のモデルについては、[モデルカタログと現在の価格](https://platform.acedata.cloud/models?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_pricing)および現在利用可能な権限を確認してください。
+
+## ストリーミング出力
+
+```python
+for chunk in llm.stream("从一数到三。"):
+    if isinstance(chunk.content, str):
+        print(chunk.content, end="", flush=True)
+print()
+```
+
+選択したモデルが OpenAI の `stream_options.include_usage` に対応している場合は、初期化パラメーターを `stream_usage=True` に変更することで、ストリームの末尾にトークン使用量を要求できます。ストリーミングレスポンスに使用量が含まれていない場合は、コンソールで呼び出し履歴を確認してください。
+
+## ツール呼び出し
+
+`ChatOpenAI.bind_tools()` を使用すると、ツール呼び出しに対応したモデルに標準の OpenAI ツール定義を送信できます。モデルがツール呼び出しを返した後、アプリケーションはツールを実行し、その結果を `ToolMessage` としてモデルに返す必要があります。実行可能な完全な例は、[SDK リポジトリの LangChain サンプル](https://github.com/AceDataCloud/SDK/tree/main/examples/langchain)を参照してください。そのうち `--mode tools` はローカルの加算ツールと完全な処理ループを実演します。ツールの選択と最終回答でそれぞれ API を 1 回呼び出すため、合計 2 回の課金リクエストになります。ツール呼び出しのサポートはモデルによって異なる場合があります。
+
+## 使用量、課金、エラー
+
+`reply.usage_metadata` はレスポンスに含まれるトークン統計であり、**差し引かれる Credits ではありません**。`reply.response_metadata["id"]` は API レスポンス ID であり、問題の調査時に参照できます。実際の課金額は[使用履歴](https://platform.acedata.cloud/console/usages?utm_source=opensource&utm_medium=referral&utm_campaign=evergreen&utm_content=langchain_guide_usage)を確認してください。この例では `max_retries=0` を設定し、失敗時に LangChain が課金される可能性のあるリクエストを自動的に再送信しないようにしています。独自に再試行や Agent ループを追加する場合は、その都度使用量を確認してください。
+
+| 結果       | 確認事項                              |
+| -------- | --------------------------------- |
+| 401      | Token が有効か、余分な `Bearer ` プレフィックスを貼り付けていないか。 |
+| 403      | エラーの内容に基づいて残高、権限、またはコンテンツポリシーを確認。               |
+| 429      | レート制限に達したため、待機してから再試行するか判断。                  |
+| 404      | Base URL の `/v1` とモデル ID を確認。      |
+| 5xx / タイムアウト | 結果が不明な呼び出しを再試行する前に、まず使用履歴を確認。             |
+
+この方法は OpenAI Chat Completions の標準フィールドに対応しています。LangChain の `ChatOpenAI` はサービス固有のレスポンスフィールドが保持されることを保証しません。また、画像、動画、音楽などの非同期タスクもこの対話アダプターでは呼び出せません。[LangChain ChatOpenAI ドキュメント](https://docs.langchain.com/oss/python/integrations/chat/openai)と [Chat Completions 互換性の説明](https://docs.langchain.com/oss/python/integrations/chat#chat-completions-api)を参照してください。

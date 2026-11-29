@@ -1,0 +1,219 @@
+---
+title: "ACE Music 任務查詢 API 串接說明"
+description: "ACE Music 整合指南 - Ace Data Cloud"
+---
+
+ACE Music 任務 API 用於查詢歌曲、參考音訊上傳、翻唱、融合和歌詞生成任務，也可以分頁查看自己的創作歷史。匯入 MIDI、圖片或影片後，用原任務 ID 查詢進度。素材詳情與分頁歷史透過[素材 API](https://platform.acedata.cloud/documents/acemusic-assets-integration)讀取。本文介紹取得 API Token、查詢任務、判斷完成狀態，以及讀取音訊和歌詞結果的方法。
+
+任務查詢免費，餘額為零也可查詢自己的結果；仍需有效 Token 和任務 API 權限。
+
+## 申請流程
+
+1. 開啟 [Ace Data Cloud 控制台](https://platform.acedata.cloud/console/applications)。如果尚未登入，請先註冊或登入。
+2. 在**通用應用程式**的 **API Key** 區域選取並複製金鑰；如果尚無金鑰，點選**建立 API Key**。文中的 API Token 與 API Key 指同一類呼叫憑證。
+3. 你也可以在 [憑證管理](https://platform.acedata.cloud/console/credentials) 中管理金鑰。使用 ACE Music 專屬應用程式或設有 API 限制的金鑰時，請確認允許存取任務 API；建立歌曲或歌詞還需要對應的創作 API 權限。
+4. 將範例中的 `YOUR_API_TOKEN` 替換為複製的 Token，透過 `Authorization: Bearer YOUR_API_TOKEN` 請求標頭傳送。
+
+如果還需要建立付費任務，請先確認應用程式餘額和金鑰用量上限；餘額不足時點選「儲值」按鈕即可。查詢現有任務無需儲值。請在伺服器端保存 Token，不要將其放入公開網頁或程式碼儲存庫。
+
+> 完整介面參數與線上除錯：[ACE Music Tasks API](https://platform.acedata.cloud/documents/acemusic-tasks)。
+
+## 查詢單一任務
+
+先透過 [歌曲 API](https://platform.acedata.cloud/documents/acemusic-audios-integration) 或 [歌詞 API](https://platform.acedata.cloud/documents/acemusic-lyrics-integration) 提交創作，保存回傳的 `task_id`。然後向 `POST https://api.acedata.cloud/acemusic/tasks` 傳送查詢：
+
+```bash
+curl --request POST 'https://api.acedata.cloud/acemusic/tasks' \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Bearer YOUR_API_TOKEN' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "action": "retrieve",
+    "id": "YOUR_TASK_ID"
+  }'
+```
+
+這裡的 `id` 是創作請求回傳的 **任務 ID `task_id`**。翻唱或融合使用的 **音軌 ID `response.data[*].id`** 不能代替任務 ID。
+
+### 回應範例
+
+以下為真實歌曲任務的回應節錄，省略了歌詞、風格、封面和時間等欄位。
+
+```json
+{
+  "id": "ae17781e-b4cd-4ad9-869a-34b8cf96b057",
+  "type": "audios",
+  "state": "succeeded",
+  "status": "succeeded",
+  "trace_id": "3102971e-7f6a-473c-8255-ba1e8eace89e",
+  "response": {
+    "success": true,
+    "task_id": "ae17781e-b4cd-4ad9-869a-34b8cf96b057",
+    "trace_id": "3102971e-7f6a-473c-8255-ba1e8eace89e",
+    "status": "succeeded",
+    "data": [
+      {
+        "id": "3966103b-b0e3-4799-aa6d-b90dfc3e30ee",
+        "model": "acemusic-v1.1",
+        "title": "末班车的温热",
+        "state": "succeeded",
+        "duration": 182,
+        "audio_url": "https://cdn.acedata.cloud/assets/examples/fish/5ade0339-5f11-487e-aacc-06a908271706-8e3fcb0e5547.mp3?example=audio-001"
+      },
+      {
+        "id": "51b08e57-a990-4aaf-9418-fe3750a833f1",
+        "model": "acemusic-v1.1",
+        "title": "末班车的温热",
+        "state": "succeeded",
+        "duration": 174,
+        "audio_url": "https://cdn.acedata.cloud/assets/examples/fish/5ade0339-5f11-487e-aacc-06a908271706-8e3fcb0e5547.mp3?example=audio-002"
+      }
+    ]
+  }
+}
+```
+
+### 回傳欄位
+
+| 欄位 | 說明 |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| `id` | 平台任務 ID，與提交時回傳的 `task_id` 對應。 |
+| `type` | `audios` 為歌曲或 MP3 匯入，`lyrics` 為歌詞，按 ID 讀取的 `assets` 任務對應參考素材匯入。 |
+| `state` / `status` | 任務目前狀態，具體含義見下方狀態表。 |
+| `request` | 該任務的公開創作參數，例如 `action`、`model`、`prompt`。 |
+| `response` | 創作結果；任務尚未完成時可能沒有最終結果。 |
+| `response.success` | 創作是否成功。處理中可能為 `false`，應結合任務狀態判斷。 |
+| `response.data` | 歌曲任務的音軌列表、歌詞任務的標題和正文列表，或成功素材匯入的素材物件。 |
+| `response.error` | 創作失敗時的錯誤資訊，包含可公開的 `code` 和 `message`。 |
+| `trace_id` | 請求追蹤 ID，排查問題時與任務 ID 一起提供。 |
+| `created_at` / `started_at` / `finished_at` | 建立、開始和完成時間，Unix 時間戳記，單位為秒；未完成時沒有完成時間。 |
+| `elapsed` | 任務完成後的耗時，單位為秒。 |
+
+HTTP 200 表示查詢請求成功。歌曲是否已經交付，需要繼續檢查任務狀態和音軌的 `state`、`audio_url`。
+
+## 批次查詢
+
+將 `action` 設為 `retrieve_batch`，使用 `ids` 一次查詢 1–100 個任務：
+
+```bash
+curl --request POST 'https://api.acedata.cloud/acemusic/tasks' \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Bearer YOUR_API_TOKEN' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "action": "retrieve_batch",
+    "ids": ["YOUR_FIRST_TASK_ID", "YOUR_SECOND_TASK_ID"]
+  }'
+```
+
+結果中的 `items` 為任務紀錄列表，`count` 為符合數量。每筆紀錄與單一任務查詢格式一致。不存在或目前帳號無權存取的任務不會出現在列表中，請按回傳紀錄的 `id` 對照原始請求。
+
+## 查看創作歷史
+
+將 `action` 設為 `list`，即可分頁查看目前帳號的任務。以下範例查詢第一頁的 20 筆歌曲或參考音訊任務：
+```bash
+curl --request POST 'https://api.acedata.cloud/acemusic/tasks' \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Bearer YOUR_API_TOKEN' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "action": "list",
+    "type": "audios",
+    "page": 1,
+    "page_size": 20
+  }'
+```
+
+歷史結果也使用 `items` 和 `count`。將 `type` 改為 `lyrics` 可查詢歌詞歷史；省略 `type` 時列出歌曲與歌詞操作。素材歷史請呼叫 `POST /acemusic/assets`，使用 `action=retrieve` 並省略 `id`。
+
+### 請求參數
+
+| 參數                                  | 類型      | 使用情境                | 說明                                                 |
+| ----------------------------------- | ------- | ------------------- | -------------------------------------------------- |
+| `action`                            | string  | 所有查詢，必填             | `retrieve`、`retrieve_batch` 或 `list`。              |
+| `id`                                | string  | `retrieve`，必填       | 單一平台任務 ID。                                         |
+| `ids`                               | array   | `retrieve_batch`，必填 | 1–100 個平台任務 ID。                                    |
+| `type`                              | string  | `list`，選填           | `audios` 或 `lyrics`。歌曲生成、上傳、翻唱和融合均屬於 `audios`。     |
+| `page`                              | integer | `list`，選填           | 頁碼，從 1 開始，預設 1。                                    |
+| `page_size`                         | integer | `list`，選填           | 每頁 1–100 筆，預設 20。                                  |
+| `limit` / `offset`                  | integer | `list`，選填           | 另一種分頁方式；`limit` 為 1–100，`offset` 從 0 開始，最大 10,000。 |
+| `created_at_min` / `created_at_max` | number  | `list`，選填           | 建立時間的包含式下限和上限，使用非負 Unix 秒時間戳。                      |
+
+分頁時請選擇 `page` / `page_size` 或 `limit` / `offset` 中的一組，不要混用。由頁碼計算出的偏移量也不能超過 10,000。
+
+## 任務狀態與結果處理
+
+| 狀態                   | 含義         | 建議處理                         |
+| -------------------- | ---------- | ---------------------------- |
+| `created`            | 任務已建立。     | 儲存原任務 ID，繼續查詢。               |
+| `submitting`         | 正在提交創作。    | 繼續查詢。                        |
+| `processing`         | 正在處理。      | 繼續查詢，已有部分結果也不代表整組完成。         |
+| `storing`            | 正在準備音訊交付。  | 等待可用的音訊網址。                   |
+| `submission_unknown` | 創作受理狀態待確認。 | 保留原任務 ID，繼續查詢或聯絡支援，不要另發相同創作。 |
+| `succeeded`          | 任務成功完成。    | 讀取結果，停止輪詢。                   |
+| `partial_failed`     | 部分音軌最終失敗。  | 保留已完成的音軌，停止輪詢並檢查錯誤。          |
+| `failed`             | 任務最終失敗。    | 停止輪詢，讀取錯誤資訊。                 |
+
+對於 `type=audios`：
+
+- 生成、翻唱或融合完全成功時，`response.data` 包含兩首候選；成功上傳參考音訊時包含一首。
+- 每首音軌的 `id` 可用於後續翻唱或融合；播放與下載使用 `audio_url`，實際時長見 `duration`（秒）。
+- 部分失敗的任務仍保留已完成音軌；沒有封面不影響已有音訊播放，尚無音訊網址的音軌仍未交付。
+
+對於 `type=lyrics`，成功後的 `response.data[*].title` 是標題，`response.data[*].text` 是可編輯歌詞。接入歌曲自訂模式時，將 `text` 複製到歌曲請求的 `lyric` 欄位，詳見 [歌詞指南](https://platform.acedata.cloud/documents/acemusic-lyrics-integration)。
+
+### Python 輪詢範例
+
+下面的範例只查詢已有任務，不會建立新的收費任務。先安裝 `requests`，並在伺服器端環境變數 `ACEDATACLOUD_API_TOKEN` 中設定 Token，再替換任務 ID。
+
+```python
+import os
+import time
+
+import requests
+
+url = "https://api.acedata.cloud/acemusic/tasks"
+headers = {
+    "Authorization": f"Bearer {os.environ['ACEDATACLOUD_API_TOKEN']}",
+    "Accept": "application/json",
+}
+task_id = "YOUR_TASK_ID"
+terminal_states = {"succeeded", "partial_failed", "failed"}
+
+for attempt in range(30):
+    response = requests.post(
+        url,
+        headers=headers,
+        json={"action": "retrieve", "id": task_id},
+        timeout=30,
+    )
+    response.raise_for_status()
+    task = response.json()
+    state = task.get("state") or task.get("status")
+    print("任务状态：", state)
+
+    if state in terminal_states:
+        result = task.get("response") or {}
+        print("创作结果：", result.get("data", []))
+        if state != "succeeded":
+            print("错误信息：", result.get("error"))
+        break
+
+    time.sleep(min(5 + attempt, 15))
+else:
+    print("暂未完成，请保存此任务 ID，稍后继续查询：", task_id)
+```
+
+建議從數秒間隔開始輪詢並逐步退避。達到本機等待上限後，保留原任務 ID，稍後繼續查詢。介面重新整理、網路中斷或查詢失敗都不應觸發自動重新生成或上傳。
+
+## 常見錯誤與費用
+
+| HTTP 狀態碼      | 處理建議                                    |
+| ------------- | --------------------------------------- |
+| `400`         | 檢查任務 ID、`action`、分頁參數，以及是否混用兩種分頁方式。     |
+| `401` / `403` | 檢查 Token 是否有效，以及應用程式和金鑰是否有任務 API 權限。      |
+| `404`         | 單一任務查詢未找到目前帳號可存取的紀錄；檢查是否誤用了音軌 ID，或切換了帳號。 |
+| `429`         | 降低查詢頻率並退避重試。                            |
+| `500` / `503` | 保留任務 ID 與 Trace ID，稍後重試查詢或聯絡支援。         |
+
+查詢介面不接受透過其他使用者 ID 存取他人的作品。歌曲、上傳和歌詞創作分別計費，查詢已有任務免費。生成、翻唱或融合任務最終失敗或部分失敗時不收生成費；上傳和歌詞任務最終失敗時不收對應創作費用。具體價格見 [歌曲指南](https://platform.acedata.cloud/documents/acemusic-audios-integration) 與 [歌詞指南](https://platform.acedata.cloud/documents/acemusic-lyrics-integration)。
