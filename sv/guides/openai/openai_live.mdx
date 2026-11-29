@@ -1,16 +1,48 @@
 ---
-title: "GPT-Live röstkonversation i realtid"
+title: "Ansökan om och användning av OpenAI Live API"
 description: "OpenAI generation API guide - Ace Data Cloud"
 ---
 
-GPT-Live stöder att lyssna och tala samtidigt, tvåvägsundertexter och bakgrundsuppgifter. ChatGPT-röstsamtal i Studio använder `gpt-live-1` för att bearbeta tal, medan komplexa frågor fortsätter att hanteras av den för närvarande valda chattmodellen.
+OpenAI Live API använder `gpt-live-1` för röstsamtal i realtid och stöder att lyssna och tala samtidigt, undertexter i båda riktningarna och delegering av bakgrundsuppgifter. Den här artikeln beskriver hela integrationsprocessen, från att skaffa en API-token och konfigurera en session till att skicka och ta emot ljud och avsluta samtalet.
 
-## Anslutning
+## Ansökningsprocess
 
-Använd plattformens API Token för att ansluta till `wss://realtime.acedata.cloud/v1/live/sessions`. Autentiseringsuppgifter för Studio eller chatttjänsten använder `wss://realtime.acedata.cloud/aichat2/live`. Servern autentiserar via `Authorization: Bearer <token>`; webbläsaren överför autentiseringsuppgifter via WebSocket-underprotokoll för att undvika att skriva dem i URL:en:
+1. Öppna [Ace Data Cloud-konsolen](https://platform.acedata.cloud/console/applications), öppna **Allmänna applikationer** efter inloggning och klicka på kopieringsknappen till höger om fältet **API KEY**.
+2. Spara token i en miljövariabel på din egen server. En allmän API-token räcker för att anropa plattformens olika tjänster; om du använder autentiseringsuppgifter som är begränsade till vissa tjänster, kontrollera att de har behörighet att anropa OpenAI Live API.
+3. Kontrollera att kontot har tillgängligt saldo; om saldot är otillräckligt klickar du på knappen ”Fyll på”.
+
+![Hämta Ace Data Cloud API Key](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+> Fullständig parameterdokumentation: [OpenAI Live API](https://platform.acedata.cloud/documents/openai-live). Webbläsarapplikationer bör använda begränsade autentiseringsuppgifter för att undvika att hårdkoda en långlivad API-token i frontend-koden.
+
+## Grundläggande användning
+
+### Fyll i sessionsparametrarna
+
+Öppna [parametersidan för OpenAI Live API](https://platform.acedata.cloud/documents/openai-live), välj eller fyll i `authorization` och redigera sedan meddelandet `session.start` i förfrågans body. JavaScript- och Python-exemplen till höger uppdateras efter parametrarna.
+
+| Fält                         | Typ     | Beskrivning |
+| ---------------------------- | ------- | ----------- |
+| `type`                       | string  | Det första meddelandet är alltid `session.start`. |
+| `session`                    | object  | Obligatorisk, sessionskonfiguration. |
+| `session.model`              | string  | Modell, alltid `gpt-live-1`. |
+| `session.instructions`       | string  | Valfri, krav på röstassistentens beteende och svar. |
+| `session.audio.format`       | object  | Ljudformat, alltid `{"type":"audio/pcm","rate":24000}`, det vill säga 24 kHz mono PCM16. |
+| `session.audio.output.voice` | string  | Valfri, välj röst vid samtalets början, standardvärdet är `marin`; se parametersidan för röster som stöds. |
+| `session.delegation`         | object  | Metod för delegering av bakgrundsuppgifter, alltid `{"type":"client"}`, där din applikation hanterar bakgrundsuppgifterna. |
+| `session.store`              | boolean | Om inspelningen ska sparas, för närvarande alltid `false`. |
+
+Detta gränssnitt skickar och tar emot JSON-meddelanden via WebSocket. HTTP GET används endast för att upprätta anslutningen, och förfrågans body på sidan är det första WebSocket-meddelandet som skickas när anslutningen har upprättats. Klicka på ”Anslut” för att upprätta sessionen och skicka meddelandet; ljudinsamling och uppspelning måste implementeras i din applikation.
+
+### Upprätta anslutningen
+
+Allmänna autentiseringsuppgifter eller autentiseringsuppgifter för OpenAI-tjänsten använder `wss://realtime.acedata.cloud/v1/live/sessions`; autentiseringsuppgifter för chattjänsten använder `wss://realtime.acedata.cloud/aichat2/live`. Servern autentiserar via förfrågningshuvudet `Authorization: Bearer <token>`. Webbläsaren använder WebSocket-underprotokollen `live` och `acedata-token.<token>` för att överföra autentiseringsuppgifterna.
+
+Nedan används en allmän API-token som exempel. Ersätt `<YOUR_API_TOKEN>` med den token du har hämtat:
 
 ```javascript
-const socket = new WebSocket('wss://realtime.acedata.cloud/aichat2/live', [
+const token = '<YOUR_API_TOKEN>';
+const socket = new WebSocket('wss://realtime.acedata.cloud/v1/live/sessions', [
   'live', `acedata-token.${token}`
 ]);
 socket.onopen = () => socket.send(JSON.stringify({
@@ -23,24 +55,63 @@ socket.onopen = () => socket.send(JSON.stringify({
     store: false
   }
 }));
+
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'session.started') {
+    console.log('会话已开始，可以发送音频');
+  } else if (event.type === 'session.input_transcript.delta' ||
+             event.type === 'session.output_transcript.delta') {
+    console.log(event.type, event.delta);
+  } else if (event.type === 'session.output_audio.delta') {
+    // 将 event.delta 的 Base64 解码为 PCM16，按顺序加入音频播放队列。
+  } else if (event.type === 'session.closed') {
+    console.log('最终用量', event.usage);
+    socket.close();
+  } else if (event.type === 'error') {
+    console.error(event.error);
+  }
+};
 ```
 
-Vänta på `session.started` och skicka sedan kontinuerligt `session.input_audio.append`, där `audio` är Base64-kodad råljuddata i 24 kHz, mono, 16-bitars little-endian PCM utan WAV-filhuvud. Skicka ljud enligt den faktiska samplingshastigheten; tysta segment måste också hållas kontinuerliga.
+### Skicka ljud och ta emot resultat
 
-Spela upp `session.output_audio.delta.delta` i ordning. Användarens och assistentens undertexter kommer från respektive `session.input_transcript.delta` och `session.output_transcript.delta`; behåll varje segments `delta`, `start_ms` och `end_ms`; båda sidornas undertexter kan växa samtidigt. Live har ingen slut-händelse för enskilda röstsvar; statusen ”svarar” bör uppdateras baserat på den lokala uppspelningskön.
+Vänta på `session.started` och skicka sedan `session.input_audio.append` kontinuerligt, där `audio` är Base64-kodat råljud i 24 kHz, mono, 16-bitars little-endian PCM utan WAV-filhuvud. Applikationen kan till exempel skicka ett meddelande varje gång den har samlat in ett ljudsegment:
 
-## Bakgrundsuppgifter
+```javascript
+function sendAudio(base64Pcm16) {
+  socket.send(JSON.stringify({
+    type: 'session.input_audio.append',
+    audio: base64Pcm16
+  }));
+}
+```
 
-För närvarande stöds läget `client`-delegering. Efter att ha mottagit `session.delegation.created` anropar applikationen sin egen bakgrundstjänst baserat på röstundertexter och sparad kontext, och returnerar resultatet via `session.thinking.append` eller `session.commentary.append`, med motsvarande `delegation_id` och ren text i `content` på högst 500 token. Resultatet ska komma från en slutförd bakgrundsåtgärd; att talet avbryts betyder inte att bakgrundsuppgiften har avbrutits.
+Skicka ljudet i den faktiska samplingshastigheten och håll även tysta segment kontinuerliga.
 
-Delegering till hanterade Responses, lagring av inspelningar, `session.update`, återupptagning av sessioner eller automatisk återanslutning stöds ännu inte. Modellen är fast `gpt-live-1`, ljudet är fast 24 kHz PCM16, och röst väljs när samtalet startas. Det gamla Realtime API:t kan fortfarande användas.
+Spela upp `session.output_audio.delta.delta` i ordning. Undertexter för användaren respektive assistenten kommer från `session.input_transcript.delta` och `session.output_transcript.delta`; behåll varje segments `delta`, `start_ms` och `end_ms`. Båda parternas undertexter kan växa samtidigt. Live har ingen händelse för att ett enskilt röstsvar har avslutats; uppdatera statusen ”Svarar” utifrån den lokala uppspelningskön.
 
-## Debitering och avslut av samtal
+## Delegering av bakgrundsuppgifter
 
-Röst debiteras efter aktiv sessionstid: **0.01 Credits/sekund, det vill säga 0.6 Credits/minut**, utan avrundning uppåt till hela minuter. Tid när användaren talar, assistenten talar, det är tyst, båda parter är tysta eller bakgrundsuppgifter väntar debiteras. Bakgrundsmodell- eller verktygsanrop debiteras separat enligt respektive API. Dollarpriset för Credits beror på påfyllningspaketet; se aktuella priser i konsolen.
+För närvarande stöds delegeringsläget `client`. Efter att ha tagit emot `session.delegation.created` anropar applikationen sin egen backend utifrån taltranskriptionen och den sparade kontexten och returnerar resultatet via `session.thinking.append` eller `session.commentary.append`, med motsvarande `delegation_id` och `content` i ren text med högst 500 token. Resultatet ska komma från en slutförd bakgrundsåtgärd; att talet avbryts betyder inte att bakgrundsuppgiften har avbrutits.
 
-`session.usage.updated.usage.seconds` är kumulativ användning. Om exempelvis 12 sekunder tas emot först och sedan 15 sekunder, är totalen 15 sekunder. Plattformen debiterar endast den tillkommande tiden och räknar inte samma ögonblicksbild flera gånger.
+För närvarande stöds inte hanterad Responses-delegering, lagring av inspelningar, `session.update`, återupptagning av sessioner eller automatisk återanslutning. Modellen är alltid `gpt-live-1`, ljudet är alltid 24 kHz PCM16 och rösten väljs vid samtalets början. Det gamla Realtime API kan fortfarande användas.
 
-Skicka `session.close` när samtalet avslutas och fortsätt ta emot tills `session.closed` tas emot. Stäng sedan anslutningen och frigör mikrofonen. En tvångsbrytning kan innebära att den slutliga användningen inte bekräftas, vilket gränssnittet tydligt ska rapportera. Anslutningen avslutas vid otillräckligt saldo, misslyckad debitering eller när sessionsgränsen nås. Ett enskilt samtal kan som standard vara högst 30 minuter.
+## Avsluta samtalet
 
-Parameterfel returneras via händelsen `error`; `error.client_event_id` motsvarar ett misslyckat kommando. Vid startfel ska inspelningen stoppas och felet visas för att undvika att upprepade begäranden medför nya avgifter.
+Skicka följande meddelande när samtalet avslutas och fortsätt ta emot tills `session.closed` har mottagits. Stäng sedan anslutningen och frigör mikrofonen:
+
+```javascript
+socket.send(JSON.stringify({ type: 'session.close' }));
+```
+
+En påtvingad frånkoppling kan leda till att den slutliga användningen inte bekräftas, vilket gränssnittet tydligt ska rapportera. Anslutningen avslutas om saldot är otillräckligt, debiteringen misslyckas eller sessionsgränsen nås. Som standard är ett samtal högst 30 minuter.
+
+## Debitering
+
+Röst debiteras efter aktiv sessionstid: **0,01 Credits/sekund, det vill säga 0,6 Credits/minut**, utan avrundning uppåt till hela minuter. Tid då användaren talar, assistenten talar, ljudet är tyst, båda parter är tysta eller en bakgrundsuppgift väntas på debiteras. Anrop till bakgrundsmodeller eller verktyg debiteras separat enligt motsvarande API. Priset i dollar för Credits beror på påfyllningspaketet; aktuellt pris i konsolen gäller.
+
+`session.usage.updated.usage.seconds` är den ackumulerade användningen. Om du till exempel först tar emot 12 sekunder och sedan 15 sekunder är summan 15 sekunder. Plattformen debiterar endast för den tillkommande tiden och lägger inte ihop ögonblicksbilderna på nytt.
+
+## Felhantering
+Parameterfel returneras via händelsen `error`; `error.client_event_id` motsvarar det misslyckade kommandot. Om starten misslyckas ska inspelningen stoppas och felet visas, för att undvika att upprepade förfrågningar medför nya kostnader. Om autentiseringsuppgifterna är ogiltiga, kontrollera att token är fullständig, att den har behörighet till motsvarande tjänst och att anslutningsadressen som används matchar typen av autentiseringsuppgifter.

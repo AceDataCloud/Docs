@@ -1,16 +1,48 @@
 ---
-title: "GPT-Live Echtzeit-Sprachdialog"
+title: "Beantragung und Nutzung der OpenAI Live API"
 description: "OpenAI generation API guide - Ace Data Cloud"
 ---
 
-GPT-Live unterstützt gleichzeitiges Zuhören und Sprechen, bidirektionale Untertitel und Hintergrundaufgaben. Der ChatGPT-Sprachanruf von Studio verwendet `gpt-live-1` zur Verarbeitung von Sprache, komplexe Fragen werden weiterhin vom aktuell ausgewählten Chatmodell verarbeitet.
+Die OpenAI Live API verwendet `gpt-live-1` für Sprachgespräche in Echtzeit und unterstützt gleichzeitiges Hören und Sprechen, beidseitige Transkripte und die Delegierung von Hintergrundaufgaben. Dieser Artikel beschreibt den vollständigen Integrationsablauf, vom Abrufen eines API-Tokens und Konfigurieren einer Sitzung bis zum Senden und Empfangen von Audio und Beenden des Gesprächs.
 
-## Verbindung
+## Beantragungsprozess
 
-Verwenden Sie den Plattform-API-Token, um sich mit `wss://realtime.acedata.cloud/v1/live/sessions` zu verbinden. Für Studio- oder Chatdienst-Anmeldedaten verwenden Sie `wss://realtime.acedata.cloud/aichat2/live`. Der Server authentifiziert über `Authorization: Bearer <token>`; der Browser übermittelt Anmeldedaten über das WebSocket-Unterprotokoll, um das Schreiben in die URL zu vermeiden:
+1. Öffnen Sie die [Ace Data Cloud-Konsole](https://platform.acedata.cloud/console/applications), öffnen Sie nach der Anmeldung **Allgemeine Anwendungen** und klicken Sie rechts neben dem Feld **API KEY** auf die Schaltfläche zum Kopieren.
+2. Speichern Sie das Token in einer serverseitigen Umgebungsvariable. Mit einem allgemeinen API-Token können alle Dienste der Plattform aufgerufen werden; wenn Sie auf bestimmte Dienste beschränkte Zugangsdaten verwenden, stellen Sie sicher, dass Sie über die Berechtigung zum Aufrufen der OpenAI Live API verfügen.
+3. Stellen Sie sicher, dass auf Ihrem Konto Guthaben verfügbar ist; bei unzureichendem Guthaben klicken Sie auf die Schaltfläche „Aufladen“.
+
+![Ace Data Cloud API Key abrufen](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+> Vollständige Parameterdokumentation: [OpenAI Live API](https://platform.acedata.cloud/documents/openai-live). Browseranwendungen sollten eingeschränkte Zugangsdaten verwenden, um zu vermeiden, dass langfristig gültige API-Token fest im Frontend codiert werden.
+
+## Grundlegende Nutzung
+
+### Sitzungsparameter ausfüllen
+
+Öffnen Sie die [Parameterseite der OpenAI Live API](https://platform.acedata.cloud/documents/openai-live), wählen Sie `authorization` aus oder geben Sie es ein und bearbeiten Sie anschließend die Nachricht `session.start` im Anfragetext. Die JavaScript- und Python-Beispiele auf der rechten Seite werden entsprechend den Parametern aktualisiert.
+
+| Feld                         | Typ     | Beschreibung                                                                 |
+| ---------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `type`                       | string  | Die erste Nachricht ist fest auf `session.start` gesetzt.                     |
+| `session`                    | object  | Erforderlich, Sitzungskonfiguration.                                          |
+| `session.model`              | string  | Modell, fest auf `gpt-live-1` gesetzt.                                       |
+| `session.instructions`       | string  | Optional, Anforderungen an Verhalten und Antworten des Sprachassistenten.      |
+| `session.audio.format`       | object  | Audioformat, fest auf `{"type":"audio/pcm","rate":24000}` gesetzt, also 24-kHz-Mono-PCM16. |
+| `session.audio.output.voice` | string  | Optional, Auswahl der Stimme zu Gesprächsbeginn, Standardwert `marin`; unterstützte Stimmen finden Sie auf der Parameterseite. |
+| `session.delegation`         | object  | Art der Delegierung von Hintergrundaufgaben, fest auf `{"type":"client"}` gesetzt; Ihre Anwendung verarbeitet die Hintergrundaufgaben. |
+| `session.store`              | boolean | Ob die Aufnahme gespeichert wird, derzeit fest auf `false` gesetzt.           |
+
+Diese Schnittstelle sendet und empfängt JSON-Nachrichten über WebSocket. HTTP GET dient nur zum Herstellen der Verbindung; der Anfragetext auf der Seite ist die erste WebSocket-Nachricht, die nach erfolgreichem Verbindungsaufbau gesendet wird. Ein Klick auf „Verbinden“ erstellt die Sitzung und sendet diese Nachricht; Audioaufnahme und -wiedergabe müssen in Ihrer Anwendung implementiert werden.
+
+### Verbindung herstellen
+
+Allgemeine Zugangsdaten oder Zugangsdaten für den OpenAI-Dienst verwenden `wss://realtime.acedata.cloud/v1/live/sessions`; Zugangsdaten für den Chatdienst verwenden `wss://realtime.acedata.cloud/aichat2/live`. Der Server authentifiziert über den Anfrage-Header `Authorization: Bearer <token>`. Browser verwenden die WebSocket-Subprotokolle `live` und `acedata-token.<token>`, um Zugangsdaten zu übermitteln.
+
+Im Folgenden wird ein allgemeines API-Token als Beispiel verwendet. Ersetzen Sie `<YOUR_API_TOKEN>` durch das abgerufene Token:
 
 ```javascript
-const socket = new WebSocket('wss://realtime.acedata.cloud/aichat2/live', [
+const token = '<YOUR_API_TOKEN>';
+const socket = new WebSocket('wss://realtime.acedata.cloud/v1/live/sessions', [
   'live', `acedata-token.${token}`
 ]);
 socket.onopen = () => socket.send(JSON.stringify({
@@ -23,24 +55,63 @@ socket.onopen = () => socket.send(JSON.stringify({
     store: false
   }
 }));
+
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'session.started') {
+    console.log('会话已开始，可以发送音频');
+  } else if (event.type === 'session.input_transcript.delta' ||
+             event.type === 'session.output_transcript.delta') {
+    console.log(event.type, event.delta);
+  } else if (event.type === 'session.output_audio.delta') {
+    // 将 event.delta 的 Base64 解码为 PCM16，按顺序加入音频播放队列。
+  } else if (event.type === 'session.closed') {
+    console.log('最终用量', event.usage);
+    socket.close();
+  } else if (event.type === 'error') {
+    console.error(event.error);
+  }
+};
 ```
 
-Warten Sie auf `session.started`, bevor Sie fortlaufend `session.input_audio.append` senden, wobei `audio` das Base64-kodierte rohe Audio im Format 24 kHz, mono, 16-Bit-Little-Endian PCM ohne WAV-Dateikopf ist. Senden Sie Audio mit der tatsächlichen Abtastrate; auch stille Segmente müssen fortlaufend beibehalten werden.
+### Audio senden und Ergebnisse empfangen
 
-Spielen Sie `session.output_audio.delta.delta` der Reihenfolge nach ab. Die Untertitel des Benutzers und des Assistenten stammen jeweils aus `session.input_transcript.delta` und `session.output_transcript.delta`; bewahren Sie für jedes `delta` `start_ms` und `end_ms` auf; die Untertitel beider Seiten können gleichzeitig wachsen. Live verfügt über kein Endereignis für einzelne Sprachantworten; der Status „antwortet gerade“ sollte anhand der lokalen Wiedergabewarteschlange aktualisiert werden.
+Senden Sie nach dem Empfang von `session.started` fortlaufend `session.input_audio.append`, wobei `audio` das Base64-codierte rohe PCM-Audio mit 24 kHz, einem Kanal und 16 Bit Little-Endian ohne WAV-Dateiheader ist. Die Anwendung sendet beispielsweise jedes Mal, wenn sie einen Audioabschnitt aufgenommen hat:
 
-## Hintergrundaufgaben
+```javascript
+function sendAudio(base64Pcm16) {
+  socket.send(JSON.stringify({
+    type: 'session.input_audio.append',
+    audio: base64Pcm16
+  }));
+}
+```
 
-Derzeit wird der Delegierungsmodus `client` unterstützt. Nach dem Empfang von `session.delegation.created` ruft die Anwendung anhand der Sprachuntertitel und des gespeicherten Kontexts ihr eigenes Backend auf und gibt die Ergebnisse über `session.thinking.append` oder `session.commentary.append` zurück, jeweils mit der entsprechenden `delegation_id` und reinem Text-`content` von höchstens 500 Token. Die Ergebnisse sollten aus abgeschlossenen Backend-Vorgängen stammen; eine Unterbrechung der Sprache bedeutet nicht, dass die Hintergrundaufgabe abgebrochen wurde.
+Senden Sie Audio mit der tatsächlichen Abtastrate; auch stille Abschnitte müssen durchgehend gesendet werden.
 
-Derzeit werden keine verwaltete Responses-Delegierung, Aufzeichnungsspeicherung, `session.update`, Sitzungswiederherstellung oder automatische Wiederverbindung unterstützt. Das Modell ist fest auf `gpt-live-1` eingestellt, Audio ist fest auf 24 kHz PCM16 eingestellt, und die Stimme wird beim Beginn des Anrufs ausgewählt. Die alte Realtime API kann weiterhin verwendet werden.
+Spielen Sie `session.output_audio.delta.delta` der Reihe nach ab. Die Transkripte von Benutzer und Assistent stammen jeweils aus `session.input_transcript.delta` und `session.output_transcript.delta`; bewahren Sie für jeden Abschnitt `delta`, `start_ms` und `end_ms` auf. Die Transkripte beider Seiten können gleichzeitig wachsen. Live verfügt über kein Ereignis für das Ende einzelner Sprachantworten; der Status „Antwort wird gegeben“ sollte anhand der lokalen Wiedergabewarteschlange aktualisiert werden.
 
-## Abrechnung und Anruf beenden
+## Delegierung von Hintergrundaufgaben
 
-Sprache wird nach Dauer der aktiven Sitzung abgerechnet: **0.01 Credits/Sekunde, also 0.6 Credits/Minute**; es erfolgt keine Aufrundung auf volle Minuten. Die Zeit, in der der Benutzer spricht, der Assistent spricht, Stille herrscht, beide Seiten schweigen oder auf Hintergrundaufgaben gewartet wird, ist kostenpflichtig. Hintergrundmodell- oder Tool-Aufrufe werden gemäß der jeweiligen API separat abgerechnet. Der Dollarpreis der Credits hängt vom Aufladepaket ab; maßgeblich sind die aktuellen Preise in der Konsole.
+Derzeit wird der Delegierungsmodus `client` unterstützt. Nach dem Empfang von `session.delegation.created` ruft die Anwendung anhand der Sprachtranskripte und des gespeicherten Kontexts ihr eigenes Backend auf und gibt das Ergebnis über `session.thinking.append` oder `session.commentary.append` zurück, zusammen mit der entsprechenden `delegation_id` und einem `content` als reinem Text mit höchstens 500 Token. Die Ergebnisse sollten aus abgeschlossenen Backend-Vorgängen stammen; eine Unterbrechung der Sprachausgabe bedeutet nicht, dass die Hintergrundaufgabe abgebrochen wurde.
 
-`session.usage.updated.usage.seconds` ist ein kumulativer Verbrauchswert. Wenn beispielsweise zuerst 12 Sekunden und anschließend 15 Sekunden empfangen werden, beträgt der Gesamtwert 15 Sekunden. Die Plattform rechnet nur die zusätzlich hinzugekommene Dauer ab und addiert Momentaufnahmen nicht doppelt.
+Gehostete Responses-Delegierung, Speicherung von Aufnahmen, `session.update`, Sitzungswiederherstellung und automatische Wiederverbindung werden derzeit nicht unterstützt. Das Modell ist fest auf `gpt-live-1` und das Audio auf 24-kHz-PCM16 eingestellt; die Stimme wird zu Gesprächsbeginn ausgewählt. Die alte Realtime API kann weiterhin verwendet werden.
 
-Senden Sie beim Beenden `session.close` und empfangen Sie weiter, bis `session.closed` eingeht. Schließen Sie anschließend die Verbindung und geben Sie das Mikrofon frei. Ein erzwungenes Trennen kann dazu führen, dass der endgültige Verbrauch nicht bestätigt wird; die Benutzeroberfläche sollte dies eindeutig melden. Bei unzureichendem Guthaben, fehlgeschlagener Abrechnung oder Erreichen des Sitzungslimits wird die Verbindung beendet. Ein einzelner Anruf dauert standardmäßig höchstens 30 Minuten.
+## Gespräch beenden
 
-Parameterfehler werden über das Ereignis `error` zurückgegeben; `error.client_event_id` entspricht einem fehlgeschlagenen Befehl. Bei einem fehlgeschlagenen Start sollte die Aufnahme beendet und der Fehler angezeigt werden, um neue Kosten durch wiederholte Anfragen zu vermeiden.
+Senden Sie zum Beenden die folgende Nachricht und empfangen Sie weiter, bis `session.closed` eintrifft; schließen Sie anschließend die Verbindung und geben Sie das Mikrofon frei:
+
+```javascript
+socket.send(JSON.stringify({ type: 'session.close' }));
+```
+
+Ein erzwungener Verbindungsabbruch kann dazu führen, dass die endgültige Nutzung nicht bestätigt wird; die Benutzeroberfläche sollte dies deutlich melden. Bei unzureichendem Guthaben, fehlgeschlagener Abrechnung oder Erreichen des Sitzungslimits wird die Verbindung beendet. Standardmäßig dauert ein einzelnes Gespräch höchstens 30 Minuten.
+
+## Hinweise zur Abrechnung
+
+Sprache wird nach der Dauer der aktiven Sitzung abgerechnet: **0,01 Credits/Sekunde, also 0,6 Credits/Minute**, ohne Aufrundung auf volle Minuten. Die Zeit, in der der Benutzer spricht, der Assistent spricht, Stille herrscht, beide Seiten schweigen oder auf Hintergrundaufgaben gewartet wird, wird abgerechnet. Aufrufe von Backend-Modellen oder Tools werden separat nach der jeweiligen API abgerechnet. Der Dollarpreis der Credits hängt vom Aufladepaket ab; maßgeblich sind die aktuellen Preise in der Konsole.
+
+`session.usage.updated.usage.seconds` ist die kumulierte Nutzung. Werden beispielsweise zuerst 12 Sekunden und danach 15 Sekunden empfangen, beträgt die Gesamtnutzung 15 Sekunden. Die Plattform rechnet nur die neu hinzugekommene Dauer ab und addiert Momentaufnahmen nicht erneut.
+
+## Fehlerbehandlung
+Parameterfehler werden über das `error`-Ereignis zurückgegeben; `error.client_event_id` entspricht dem fehlgeschlagenen Befehl. Wenn der Start fehlschlägt, sollte die Aufnahme gestoppt und der Fehler angezeigt werden, um neue Kosten durch wiederholte Anfragen zu vermeiden. Wenn die Zugangsdaten ungültig sind, überprüfen Sie, ob das Token vollständig ist, ob es über die Berechtigung für den entsprechenden Dienst verfügt und ob die verwendete Verbindungsadresse zum Typ der Zugangsdaten passt.

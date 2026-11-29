@@ -1,16 +1,48 @@
 ---
-title: "GPT-Live rozmowy głosowe w czasie rzeczywistym"
+title: "Uzyskanie dostępu do OpenAI Live API i korzystanie z niego"
 description: "OpenAI generation API guide - Ace Data Cloud"
 ---
 
-GPT-Live obsługuje jednoczesne słuchanie i mówienie, dwukierunkowe napisy oraz zadania w tle. Rozmowy głosowe ChatGPT w Studio używają `gpt-live-1` do przetwarzania głosu, a złożone pytania są nadal obsługiwane przez aktualnie wybrany model czatu.
+OpenAI Live API wykorzystuje `gpt-live-1` do prowadzenia rozmów głosowych w czasie rzeczywistym, obsługując jednoczesne słuchanie i mówienie, napisy dla obu stron oraz delegowanie zadań w tle. W tym artykule przedstawiono pełny proces integracji: od uzyskania tokenu API i skonfigurowania sesji po wysyłanie i odbieranie dźwięku oraz zakończenie rozmowy.
 
-## Połączenie
+## Proces uzyskania dostępu
 
-Użyj tokenu API platformy, aby połączyć się z `wss://realtime.acedata.cloud/v1/live/sessions`. Studio lub dane uwierzytelniające usługi czatu używają `wss://realtime.acedata.cloud/aichat2/live`. Serwer uwierzytelnia przez `Authorization: Bearer <token>`; przeglądarka przekazuje dane uwierzytelniające przez podprotokół WebSocket, aby uniknąć zapisywania ich w URL:
+1. Otwórz [konsolę Ace Data Cloud](https://platform.acedata.cloud/console/applications), po zalogowaniu otwórz **Aplikację ogólną** i kliknij przycisk kopiowania po prawej stronie pola **API KEY**.
+2. Zapisz token w zmiennej środowiskowej na swoim serwerze. Jeden ogólny token API wystarcza do korzystania z różnych usług platformy; jeśli używasz danych uwierzytelniających ograniczonych do określonych usług, upewnij się, że masz uprawnienia do korzystania z OpenAI Live API.
+3. Upewnij się, że konto ma dostępne środki; jeśli są niewystarczające, kliknij przycisk „Doładuj”.
+
+![Uzyskiwanie klucza API Ace Data Cloud](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+> Pełna dokumentacja parametrów: [OpenAI Live API](https://platform.acedata.cloud/documents/openai-live). Aplikacje przeglądarkowe powinny używać danych uwierzytelniających z ograniczonymi uprawnieniami, aby uniknąć umieszczania na stałe długoterminowego tokenu API w kodzie frontendu.
+
+## Podstawowe użycie
+
+### Wypełnianie parametrów sesji
+
+Otwórz [stronę parametrów OpenAI Live API](https://platform.acedata.cloud/documents/openai-live), wybierz lub wypełnij `authorization`, a następnie edytuj wiadomość `session.start` w treści żądania. Przykłady JavaScript i Python po prawej stronie będą aktualizowane wraz ze zmianą parametrów.
+
+| Pole                           | Typ     | Opis                                                               |
+| ---------------------------- | ------- | ---------------------------------------------------------------- |
+| `type`                       | string  | Pierwsza wiadomość ma zawsze wartość `session.start`.             |
+| `session`                    | object  | Wymagane, konfiguracja sesji.                                    |
+| `session.model`              | string  | Model, zawsze `gpt-live-1`.                                       |
+| `session.instructions`       | string  | Opcjonalne, wymagania dotyczące zachowania i odpowiedzi asystenta głosowego. |
+| `session.audio.format`       | object  | Format dźwięku, zawsze `{"type":"audio/pcm","rate":24000}`, czyli monofoniczny PCM16 24 kHz. |
+| `session.audio.output.voice` | string  | Opcjonalne, wybór barwy głosu na początku rozmowy, domyślnie `marin`; obsługiwane barwy są wymienione na stronie parametrów. |
+| `session.delegation`         | object  | Sposób delegowania zadań w tle, zawsze `{"type":"client"}`; zadania w tle są obsługiwane przez Twoją aplikację. |
+| `session.store`              | boolean | Czy zapisywać nagranie; obecnie zawsze `false`.                   |
+
+Ten interfejs wysyła i odbiera wiadomości JSON przez WebSocket. HTTP GET służy wyłącznie do nawiązania połączenia, a treść żądania na stronie jest pierwszą wiadomością WebSocket wysyłaną po pomyślnym nawiązaniu połączenia. Kliknięcie przycisku „Połącz” spowoduje utworzenie sesji i wysłanie tej wiadomości; przechwytywanie i odtwarzanie dźwięku należy zaimplementować w aplikacji.
+
+### Nawiązywanie połączenia
+
+Dla ogólnych danych uwierzytelniających lub danych usługi OpenAI użyj `wss://realtime.acedata.cloud/v1/live/sessions`; dla danych usługi czatu użyj `wss://realtime.acedata.cloud/aichat2/live`. Serwer uwierzytelnia za pomocą nagłówka żądania `Authorization: Bearer <token>`. Przeglądarka przekazuje dane uwierzytelniające za pomocą podprotokołów WebSocket `live` i `acedata-token.<token>`.
+
+Poniżej jako przykład użyto ogólnego tokenu API. Zastąp `<YOUR_API_TOKEN>` uzyskanym tokenem:
 
 ```javascript
-const socket = new WebSocket('wss://realtime.acedata.cloud/aichat2/live', [
+const token = '<YOUR_API_TOKEN>';
+const socket = new WebSocket('wss://realtime.acedata.cloud/v1/live/sessions', [
   'live', `acedata-token.${token}`
 ]);
 socket.onopen = () => socket.send(JSON.stringify({
@@ -23,24 +55,63 @@ socket.onopen = () => socket.send(JSON.stringify({
     store: false
   }
 }));
+
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'session.started') {
+    console.log('会话已开始，可以发送音频');
+  } else if (event.type === 'session.input_transcript.delta' ||
+             event.type === 'session.output_transcript.delta') {
+    console.log(event.type, event.delta);
+  } else if (event.type === 'session.output_audio.delta') {
+    // 将 event.delta 的 Base64 解码为 PCM16，按顺序加入音频播放队列。
+  } else if (event.type === 'session.closed') {
+    console.log('最终用量', event.usage);
+    socket.close();
+  } else if (event.type === 'error') {
+    console.error(event.error);
+  }
+};
 ```
 
-Po oczekiwaniu na `session.started` wysyłaj ciągle `session.input_audio.append`, gdzie `audio` to Base64 surowego dźwięku PCM 24 kHz, mono, 16-bitowego little-endian, bez nagłówka pliku WAV. Wysyłaj dźwięk z rzeczywistą szybkością próbkowania, a segmenty ciszy również muszą zachować ciągłość.
+### Wysyłanie dźwięku i odbieranie wyników
 
-Odtwarzaj po kolei `session.output_audio.delta.delta`. Napisy użytkownika i asystenta pochodzą odpowiednio z `session.input_transcript.delta` oraz `session.output_transcript.delta`; zachowuj dla każdego segmentu `delta`, `start_ms`, `end_ms`; napisy obu stron mogą narastać jednocześnie. Live nie ma zdarzenia zakończenia każdej pojedynczej odpowiedzi głosowej, dlatego stan „odpowiada” należy aktualizować na podstawie lokalnej kolejki odtwarzania.
+Po otrzymaniu `session.started` wysyłaj kolejno `session.input_audio.append`, gdzie `audio` to surowy dźwięk PCM zakodowany w Base64, o częstotliwości 24 kHz, monofoniczny, 16-bitowy, w porządku little-endian, bez nagłówka pliku WAV. Na przykład aplikacja wysyła każdy przechwycony fragment dźwięku:
 
-## Zadania w tle
+```javascript
+function sendAudio(base64Pcm16) {
+  socket.send(JSON.stringify({
+    type: 'session.input_audio.append',
+    audio: base64Pcm16
+  }));
+}
+```
 
-Obecnie obsługiwany jest tryb delegowania `client`. Po otrzymaniu `session.delegation.created` aplikacja wywołuje własne zaplecze na podstawie napisów głosowych i zapisanego kontekstu, a następnie zwraca wynik przez `session.thinking.append` lub `session.commentary.append`, przekazując odpowiedni `delegation_id` oraz zwykły tekst `content` o długości maksymalnie 500 tokenów. Wynik powinien pochodzić z ukończonej operacji w tle; przerwanie głosu nie oznacza, że zadanie w tle zostało anulowane.
+Wysyłaj dźwięk zgodnie z rzeczywistą szybkością próbkowania, zachowując ciągłość również dla fragmentów ciszy.
 
-Na razie nie są obsługiwane zarządzane delegowanie Responses, przechowywanie nagrań, `session.update`, wznawianie sesji ani automatyczne ponowne łączenie. Model jest na stałe ustawiony na `gpt-live-1`, dźwięk na 24 kHz PCM16, a barwa głosu jest wybierana przy rozpoczęciu rozmowy. Stare Realtime API nadal może być używane.
+Odtwarzaj `session.output_audio.delta.delta` we właściwej kolejności. Napisy użytkownika i asystenta pochodzą odpowiednio z `session.input_transcript.delta` i `session.output_transcript.delta`; zachowuj `delta`, `start_ms` i `end_ms` każdego fragmentu. Napisy obu stron mogą przyrastać jednocześnie. Live nie udostępnia zdarzenia zakończenia dla każdej odpowiedzi głosowej, dlatego status „Odpowiada” należy aktualizować na podstawie lokalnej kolejki odtwarzania.
 
-## Rozliczenia i kończenie połączeń
+## Delegowanie zadań w tle
 
-Usługa głosowa jest rozliczana według czasu trwania aktywnej sesji: **0.01 Credits/s, czyli 0.6 Credits/min**; czas nie jest zaokrąglany w górę do pełnych minut. Naliczany jest czas mówienia użytkownika, mówienia asystenta, ciszy, milczenia obu stron oraz oczekiwania na zadania w tle. Modele działające w tle lub wywołania narzędzi są rozliczane osobno zgodnie z odpowiednim API. Wartość Credits w dolarach zależy od pakietu doładowania; obowiązują aktualne ceny w konsoli.
+Obecnie obsługiwany jest tryb delegowania `client`. Po otrzymaniu `session.delegation.created` aplikacja wywołuje własną usługę działającą w tle na podstawie napisów z rozmowy i zapisanego kontekstu, a następnie zwraca wynik przez `session.thinking.append` lub `session.commentary.append`, przekazując odpowiedni `delegation_id` oraz `content` w postaci zwykłego tekstu o długości do 500 tokenów. Wyniki powinny pochodzić z zakończonych operacji w tle; przerwanie wypowiedzi nie oznacza anulowania zadania w tle.
 
-`session.usage.updated.usage.seconds` oznacza skumulowane użycie. Na przykład jeśli najpierw otrzymano 12 sekund, a następnie 15 sekund, łączny czas wynosi 15 sekund. Platforma rozlicza wyłącznie dodatkowy czas i nie sumuje ponownie wartości ze zrzutów stanu.
+Obecnie nie są obsługiwane zarządzane delegowanie do Responses, przechowywanie nagrań, `session.update`, wznawianie sesji ani automatyczne ponowne łączenie. Model jest zawsze ustawiony na `gpt-live-1`, dźwięk na PCM16 24 kHz, a barwę głosu wybiera się na początku rozmowy. Nadal można korzystać ze starszego Realtime API.
 
-Po zakończeniu wyślij `session.close` i kontynuuj odbieranie danych, aż otrzymasz `session.closed`; następnie zamknij połączenie i zwolnij mikrofon. Wymuszone rozłączenie może spowodować, że końcowe użycie nie zostanie potwierdzone, co interfejs powinien wyraźnie zgłosić. Połączenie zostanie zakończone w przypadku niewystarczającego salda, niepowodzenia rozliczenia lub osiągnięcia limitu sesji. Domyślnie pojedyncza rozmowa może trwać maksymalnie 30 minut.
+## Zakończenie rozmowy
 
-Błędy parametrów są zwracane za pośrednictwem zdarzenia `error`; `error.client_event_id` odpowiada poleceniu, które zakończyło się niepowodzeniem. W przypadku nieudanego uruchomienia należy zatrzymać nagrywanie i wyświetlić błąd, aby uniknąć dodatkowych opłat wynikających z ponawiania żądań.
+Na zakończenie wyślij poniższą wiadomość i kontynuuj odbieranie do momentu otrzymania `session.closed`, a następnie zamknij połączenie i zwolnij mikrofon:
+
+```javascript
+socket.send(JSON.stringify({ type: 'session.close' }));
+```
+
+Wymuszone rozłączenie może spowodować, że końcowe zużycie nie zostanie potwierdzone; interfejs powinien wyraźnie o tym informować. Połączenie zostanie zakończone w przypadku niewystarczającego salda, niepowodzenia rozliczenia lub osiągnięcia limitu sesji. Domyślnie pojedyncza rozmowa może trwać maksymalnie 30 minut.
+
+## Informacje o rozliczeniach
+
+Rozmowy głosowe są rozliczane według czasu trwania aktywnej sesji: **0,01 Credits/sekundę, czyli 0,6 Credits/minutę**, bez zaokrąglania w górę do pełnych minut. Naliczany jest czas, w którym mówi użytkownik lub asystent, czas ciszy, milczenia obu stron oraz oczekiwania na zadania w tle. Wywołania modeli lub narzędzi w tle są rozliczane oddzielnie według odpowiedniego API. Cena Credits w dolarach zależy od pakietu doładowania; obowiązuje aktualna cena podana w konsoli.
+
+`session.usage.updated.usage.seconds` oznacza skumulowane zużycie. Na przykład, jeśli najpierw otrzymano 12 sekund, a następnie 15 sekund, łączny czas wynosi 15 sekund. Platforma rozlicza tylko dodatkowy czas i nie sumuje ponownie kolejnych stanów.
+
+## Obsługa błędów
+Błędy parametrów są zwracane za pośrednictwem zdarzenia `error`; `error.client_event_id` odpowiada poleceniu, które zakończyło się niepowodzeniem. W przypadku niepowodzenia uruchomienia należy zatrzymać nagrywanie i wyświetlić błąd, aby uniknąć nowych kosztów związanych z ponawianiem żądań. Jeśli poświadczenia są nieprawidłowe, sprawdź, czy token jest kompletny, czy ma uprawnienia do odpowiedniej usługi oraz czy używany adres połączenia odpowiada typowi poświadczeń.

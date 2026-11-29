@@ -1,0 +1,324 @@
+---
+title: "ACE Music 歌曲生成 API 對接說明"
+description: "ACE Music 整合指南 - Ace Data Cloud"
+---
+
+ACE Music 可以根據一句創作靈感或自訂歌詞生成歌曲，也支援匯入參考音訊、翻唱既有作品和融合兩首參考。本文從取得 API Token 開始，介紹提交請求、查詢任務、試聽和下載的完整流程。
+
+生成、翻唱和融合每次交付一組兩首候選歌曲，參考上傳每次匯入一首音軌。你可以先使用靈感模式完成第一次呼叫，再依需求選擇其他創作方式。
+
+## 準備歌曲生成憑證
+
+登入[應用程式列表](https://platform.acedata.cloud/console/applications)，開啟**通用應用程式**，點擊 **API KEY** 旁的複製按鈕（圖中標註 **1**）。請將 Key 保存在伺服器端，供下文範例中的 `YOUR_API_TOKEN` 使用。
+
+![通用應用程式中的 API Key 複製按鈕（標註 1）](https://raw.githubusercontent.com/AceDataCloud/NanoBananaDify/2522b2f57210597af2db866445319334a1677a23/_assets/tutorial/get-api-key-en.png)
+
+範例會先提交歌曲，再查詢生成結果。如果使用[受限金鑰](https://platform.acedata.cloud/console/credentials)，請為它開放歌曲生成與任務查詢介面，並確認應用程式有足夠的生成額度。
+
+[ACE Music 歌曲生成 API 參數與線上偵錯](https://platform.acedata.cloud/documents/acemusic-audios)
+
+## 基本使用
+
+第一次呼叫只需要提供歌曲描述 `prompt`。下面以「一首關於搭末班車回家的溫暖民謠」為例，使用預設模型 `acemusic-v1.1` 生成兩首候選歌曲。
+
+### 設定請求標頭和請求本文
+
+請求位址為 `POST https://api.acedata.cloud/acemusic/audios`。請求標頭設定如下：
+
+| 請求標頭             | 值                       | 說明                              |
+| --------------- | ----------------------- | ------------------------------- |
+| `Authorization` | `Bearer YOUR_API_TOKEN` | 使用上一步取得的 Token，保留 `Bearer` 後的空格 |
+| `Content-Type`  | `application/json`      | 請求本文使用 JSON                      |
+| `Accept`        | `application/json`      | 接收 JSON 結果                      |
+
+本次請求使用以下參數：
+
+| 參數       | 本次取值            | 說明                      |
+| -------- | --------------- | ----------------------- |
+| `action` | `generate`      | 生成新歌曲，省略時也使用此操作         |
+| `model`  | `acemusic-v1.1` | 預設模型，也可選擇 `acemusic-v1` |
+| `custom` | `false`         | 靈感模式，由模型根據描述創作          |
+| `prompt` | 歌曲描述            | 可描述語言、主題、風格、樂器與情緒       |
+| `async`  | `true`          | 提交後取得任務 ID，再查詢結果        |
+
+### cURL 範例
+
+```bash
+curl --request POST 'https://api.acedata.cloud/acemusic/audios' \
+  --header 'Authorization: Bearer YOUR_API_TOKEN' \
+  --header 'Content-Type: application/json' \
+  --header 'Accept: application/json' \
+  --data '{
+    "action": "generate",
+    "model": "acemusic-v1.1",
+    "custom": false,
+    "prompt": "一首关于坐末班车回家的中文民谣，木吉他伴奏，温暖而充满希望",
+    "async": true
+  }'
+```
+
+### Python 範例
+
+先安裝 `requests`（`pip install requests`），並將 Token 儲存為環境變數 `ACEDATACLOUD_API_TOKEN`，再執行以下程式碼：
+
+```python
+import os
+import requests
+
+response = requests.post(
+    "https://api.acedata.cloud/acemusic/audios",
+    headers={"Authorization": f"Bearer {os.environ['ACEDATACLOUD_API_TOKEN']}"},
+    json={
+        "action": "generate",
+        "model": "acemusic-v1.1",
+        "custom": False,
+        "prompt": "一首关于坐末班车回家的中文民谣，木吉他伴奏，温暖而充满希望",
+        "async": True,
+    },
+    timeout=30,
+)
+response.raise_for_status()
+submitted = response.json()
+print("请保存任务 ID：", submitted["task_id"])
+```
+
+cURL 和 Python 示範的是同一次操作的兩種寫法，選擇其中一種即可。每次新提交都會建立歌曲任務，請勿為了等待結果反覆執行提交程式碼。
+
+### 提交回應
+
+非同步請求受理後返回 HTTP `202`。下面是一次實際請求的回應：
+
+```json
+{
+  "task_id": "ae17781e-b4cd-4ad9-869a-34b8cf96b057",
+  "trace_id": "3102971e-7f6a-473c-8255-ba1e8eace89e",
+  "status": "created"
+}
+```
+
+- `task_id`：本次任務的唯一 ID，後續查詢需要使用它。
+- `trace_id`：排查問題時提供給支援人員的追蹤 ID。
+- `status`：目前任務狀態；受理時通常為 `created`。
+
+此時歌曲仍在處理中，回應沒有可播放的音訊。請儲存你自己請求返回的 `task_id`，進入下一步。
+
+## 查詢結果與下載歌曲
+
+使用同一個 Token 呼叫 `POST /acemusic/tasks`，將 `id` 替換為剛才儲存的 `task_id`：
+
+```bash
+curl --request POST 'https://api.acedata.cloud/acemusic/tasks' \
+  --header 'Authorization: Bearer YOUR_API_TOKEN' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "action": "retrieve",
+    "id": "YOUR_TASK_ID"
+  }'
+```
+
+查詢介面直接返回任務紀錄。歌曲結果在 `response.data` 中，每個元素代表一首音軌。下方為已完成任務的真實回應節錄，僅保留任務狀態和音訊交付欄位：
+
+```json
+{
+  "id": "ae17781e-b4cd-4ad9-869a-34b8cf96b057",
+  "type": "audios",
+  "state": "succeeded",
+  "response": {
+    "success": true,
+    "status": "succeeded",
+    "data": [
+      {
+        "id": "3966103b-b0e3-4799-aa6d-b90dfc3e30ee",
+        "model": "acemusic-v1.1",
+        "title": "末班车的温热",
+        "state": "succeeded",
+        "duration": 182,
+        "audio_url": "https://cdn.acedata.cloud/assets/examples/fish/5ade0339-5f11-487e-aacc-06a908271706-8e3fcb0e5547.mp3?example=audio-001"
+      },
+      {
+        "id": "51b08e57-a990-4aaf-9418-fe3750a833f1",
+        "model": "acemusic-v1.1",
+        "title": "末班车的温热",
+        "state": "succeeded",
+        "duration": 174,
+        "audio_url": "https://cdn.acedata.cloud/assets/examples/fish/5ade0339-5f11-487e-aacc-06a908271706-8e3fcb0e5547.mp3?example=audio-002"
+      }
+    ]
+  }
+}
+```
+| 欄位                                          | 說明                              |
+| ------------------------------------------- | ------------------------------- |
+| `id` / `state`                              | 查詢紀錄的任務 ID 與任務狀態                |
+| `response.success` / `response.status`      | 創作結果是否完整成功，以及最終狀態               |
+| `response.data`                             | 音軌列表；生成、翻唱、融合完整成功時有兩首，上傳成功時有一首  |
+| `response.data[].id`                        | 平台音軌 ID，可用於後續翻唱或融合              |
+| `response.data[].audio_url`                 | 已交付音訊的播放和下載地址                   |
+| `response.data[].image_url`                 | 可選封面地址，缺失不影響音訊播放                |
+| `response.data[].title` / `lyric` / `style` | 標題、歌詞與音樂風格                      |
+| `response.data[].model` / `state`           | 本首音軌使用的模型與交付狀態；上傳參考可能不含 `model` |
+| `response.data[].duration`                  | 實際音訊時長，單位為秒                     |
+
+當任務為 `succeeded` 時，可使用 `audio_url` 試聽或下載。任務為 `partial_failed` 時，已完成的音軌仍可保留和播放，該組不收生成費。任務為 `failed` 時讀取 `response.error` 排查原因。其他狀態繼續查詢，建議間隔數秒並逐步退避。
+
+瀏覽器重新整理或網路中斷後，繼續查詢原任務。封面尚未返回不代表音訊不可用；音軌尚無 `audio_url` 時則仍未完成交付。批次查詢、歷史紀錄和輪詢程式碼見 [任務查詢指南](https://platform.acedata.cloud/documents/acemusic-tasks-integration)。
+
+## 自訂歌詞生成歌曲
+
+如果已經有歌詞，將 `custom` 改為 `true`，提供 `title`、`lyric` 和 `style`。請求地址和 Token 與基本範例相同，將請求本文替換為以下內容即可：
+
+```json
+{
+  "action": "generate",
+  "model": "acemusic-v1.1",
+  "custom": true,
+  "title": "回家的路",
+  "lyric": "[Verse]\n晚风吹过熟悉的街道\n[Chorus]\n灯火等我回到家",
+  "style": "中文民谣，木吉他，温暖人声",
+  "async": true
+}
+```
+
+歌詞可包含 `[Verse]`、`[Chorus]` 等段落標籤。自訂模式請勿再傳靈感模式的 `prompt`。還沒有歌詞時，可先透過 [歌詞生成指南](https://platform.acedata.cloud/documents/acemusic-lyrics-integration) 生成草稿，編輯後把歌詞結果的 `text` 填入歌曲請求的 `lyric`。
+
+## 使用 MIDI、圖片或影片參考
+
+在已開放類型上先透過[參考素材 API](https://platform.acedata.cloud/documents/acemusic-assets-integration)匯入素材。用同一個素材的 `data.id` 和 `data.type` 作為一對 `asset_id` 和 `asset_type` 傳給靈感生成。預設模型為 `acemusic-v1.1`。首版每次使用一項已匯入的素材，輸出仍是兩首候選歌曲。素材可按 `midi`、`image` 或 `video` 選擇，實際可用類型以帳戶開放情況為準。
+
+```json
+{
+  "action": "generate",
+  "prompt": "根据画面中的光线与风景写一首歌。",
+  "asset_id": "YOUR_ASSET_ID",
+  "asset_type": "image",
+  "async": true
+}
+```
+
+## 上傳參考音訊
+
+使用同一個歌曲介面，將 `action` 設為 `upload`，在 `audio_url` 中填寫 MP3 的 HTTPS 地址。`name` 為可選的顯示名稱。公開可下載的 HTTPS MP3 連結可直接提交。請讓連結保持可存取，直到任務交付試聽和下載地址。外部連結交付支援 32 MiB 以內的 MP3，最多 5 次公網 HTTPS 跳轉，檔案格式以實際音訊內容為準。
+
+如果檔案在本機、外部連結需要登入，或檔案超過外部匯入上限，可用平台帳戶令牌向 `POST https://platform.acedata.cloud/api/v1/files/` 提交檔案。使用表單欄位 `file` 上傳 MP3 檔案。透過此方式匯入參考音訊的檔案上限為 64 MiB。將以下範例地址替換為回應中的完整 `file_url`。
+
+```json
+{
+  "action": "upload",
+  "audio_url": "https://cdn.acedata.cloud/uploads/00000000-0000-4000-8000-000000000000.mp3",
+  "name": "我的参考旋律",
+  "async": true
+}
+```
+
+此操作不需要 `model`、`custom` 或歌詞欄位，也不會自動生成新歌曲。提交後同樣儲存 `task_id` 並查詢任務，成功結果的 `response.data` 包含一首音軌，將其 `id` 儲存為後續操作的參考音軌 ID。
+
+若希望將新參考與某首已有作品組合使用，可在上傳時傳入該作品的平台 `audio_id`。參考匯入成功後會收取獨立的上傳費用。若原任務返回 `submission_unknown`，請保留 `task_id` 和 `trace_id` 交給支援人員核對，再決定是否需要重新提交。
+
+## 翻唱已有歌曲
+
+將 `action` 設為 `cover`，使用自己可存取的平台音軌 `audio_id`，並填寫新歌詞和音樂風格：
+
+```json
+{
+  "action": "cover",
+  "model": "acemusic-v1.1",
+  "audio_id": "YOUR_TRACK_ID",
+  "title": "回家的路·民谣版",
+  "lyric": "[Verse]\n晚风吹过熟悉的街道",
+  "style": "温暖民谣，木吉他",
+  "audio_influence": 60,
+  "async": true
+}
+```
+
+`audio_id` 來自先前成功任務的 `response.data[].id`，與生成任務的 `task_id` 不同。翻唱使用 `acemusic-v1.1`；標題可選，歌詞與風格必填。`audio_influence` 控制音訊參考程度，範圍為 1–100，預設 60。已有平台音軌可直接重複使用，無需再次付費上傳。
+
+## 融合兩首參考歌曲
+
+將 `action` 設為 `mashup`，在 `mashup_audio_ids` 中填寫恰好兩首不同的平台音軌 ID：
+
+```json
+{
+  "action": "mashup",
+  "model": "acemusic-v1.1",
+  "mashup_audio_ids": ["YOUR_FIRST_TRACK_ID", "YOUR_SECOND_TRACK_ID"],
+  "lyric": "[Verse]\n把两段旅程写成一首歌",
+  "style": "中文流行，融合两首参考的旋律与节奏",
+  "audio_influence": 60,
+  "async": true
+}
+```
+兩首參考可來自已完成的上傳或歌曲任務，必須是自己可存取且相互相容的作品；不相容的組合會被拒絕。融合也使用 `acemusic-v1.1`，歌詞和風格必填，標題可選。
+
+翻唱和融合不使用 `custom` 或靈感 `prompt`。目前歌曲 API 不提供風格強度、純音樂、續寫、分軌或音色參數，請勿直接套用其他音樂服務的欄位。
+
+## 參數速查
+
+| 參數                          | 類型       | 何時填寫      | 說明                                                 |
+| --------------------------- | -------- | --------- | -------------------------------------------------- |
+| `action`                    | string   | 可選        | `generate`（預設）、`upload`、`cover` 或 `mashup`         |
+| `model`                     | string   | 生成、翻唱、融合  | 預設 `acemusic-v1.1`；生成也支援 `acemusic-v1`；上傳不傳        |
+| `custom`                    | boolean  | 僅生成       | 預設 `false` 為靈感模式，`true` 為自訂歌詞模式                   |
+| `prompt`                    | string   | 靈感生成必填    | 歌曲的創作描述                                            |
+| `title` / `lyric` / `style` | string   | 自訂生成必填   | 標題、歌詞和風格；翻唱與融合只要求歌詞、風格，標題可選                        |
+| `audio_url` / `name`        | string   | 上傳        | 公開可下載的 HTTPS MP3 位址，或平台檔案上傳回傳的 MP3 位址。顯示名稱可選       |
+| `audio_id`                  | string   | 翻唱必填；上傳可選 | 平台音軌 ID，上傳時可用於關聯現有參考                               |
+| `mashup_audio_ids`          | string[] | 融合必填      | 恰好兩個不同且相容的平台音軌 ID                                  |
+| `audio_influence`           | number   | 翻唱、融合可選   | 參考程度 1–100，預設 60                                   |
+| `async`                     | boolean  | 可選        | 預設 `true`；設為 `false` 會等待結果，超出等待時間仍回傳 `202` 與原任務 ID |
+| `callback_url`              | string   | 可選        | HTTPS 完成回呼位址；傳入後採用非同步執行                             |
+
+各操作只接受對應欄位，請按照上面的獨立範例構造請求。
+
+## 完成回呼與重複請求
+
+### 使用完成回呼
+
+如果不希望持續輪詢，可在歌曲請求中加入自己的 HTTPS `callback_url`。完成後，平台會向該位址推送最終結果。接收方應按 `task_id` 去重並回傳成功狀態，回呼可能重新投遞。
+
+回呼接收失敗不會重新生成、重新匯入或額外扣費。仍可使用任務 API 取得原任務結果。
+
+### 使用冪等鍵
+
+在提交請求時可增加 `Idempotency-Key` 請求標頭，為同一次創作指定唯一鍵。相同鍵和相同內容會回傳原任務，相同鍵搭配不同內容會衝突。每次有意發起的新創作使用新鍵，同一次提交的重試則保留原鍵和原內容。
+
+請在傳送前儲存鍵，並在受理後儲存 `task_id`。網路逾時且受理狀態不明確時，不要換鍵自動補發；優先查詢原任務，必要時保留冪等鍵聯絡支援團隊。
+
+## 費用說明
+
+| 操作       | 收費單位      | 何時收費                   |
+| -------- | --------- | ---------------------- |
+| 生成、翻唱、融合 | 一組完整的兩首候選 | 完整成功收一次，最終失敗或部分失敗不收生成費 |
+| 參考上傳     | 一首成功匯入的參考 | 匯入成功收一次，失敗不收費          |
+| 歌詞生成     | 一次成功的歌詞任務 | 獨立收費，歌曲操作不會隱含另收歌詞助手費用  |
+| 任務查詢     | 免費        | 需要有效 Token 和對應 API 權限     |
+
+具體單價與餘額請查看 [ACE Music 服務](https://platform.acedata.cloud/services/acemusic) 和 [控制台](https://platform.acedata.cloud/console/applications)。控制台以 Credits 計量，實際金額按所用方案、優惠、站點定價和匯率折算。
+
+## 常見問題
+
+### 取得 Token 後仍然提示認證或權限錯誤怎麼辦？
+
+檢查 Token 是否複製完整、`Bearer` 後是否有空格，以及金鑰是否被停用或限制了 ACE Music 的 API 存取。不要把應用程式 ID、任務 ID 當作 Token。
+
+### 請求回傳 202，為什麼沒有音訊位址？
+
+`202` 表示任務已受理。使用回傳的 `task_id` 查詢，完成後從 `response.data[].audio_url` 取得音訊。請勿重複提交生成請求來等待歌曲。
+
+### 查詢成功就代表兩首歌都完成了嗎？
+
+查詢 HTTP 成功表示讀取任務成功，還需要檢查任務的 `state` 和每首音軌的 `state`。完整交付兩首候選時任務為 `succeeded`；最終僅部分交付時為 `partial_failed`。
+
+### 呼叫失敗時如何排查？
+
+| HTTP 狀態碼      | 處理建議                    |
+| ------------- | ----------------------- |
+| `400`         | 檢查必填欄位、操作對應的參數、參考音軌與相容性 |
+| `401` / `403` | 檢查 Token、憑證狀態和 API 存取權限    |
+| `402`         | 檢查餘額和憑證額度限制             |
+| `404`         | 檢查參考音軌是否存在，以及目前帳號是否可存取  |
+| `409`         | 同一冪等鍵對應的請求內容不同，請核對原請求   |
+| `429`         | 降低呼叫頻率，按退避策略重試          |
+| `500` / `503` | 保留已有任務 ID，先查詢任務再判斷下一步   |
+
+非同步執行失敗會記錄在任務終態與 `response.error` 中。聯絡支援團隊時，請提供 `task_id` 和 `trace_id`，不要提供完整 API Token。

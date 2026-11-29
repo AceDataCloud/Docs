@@ -7,6 +7,12 @@ description: "Suno Music Generation 集成指南 - Ace Data Cloud"
 
 Suno 是一个专业高质量的 AI 歌曲和音乐创作平台，用户只需输入简单的文本提示词，即可根据流派风格和歌词生成带有人声的歌曲。该 AI 音乐生成器由来自 Meta、TikTok、Kensho 等知名科技公司的团队成员开发，目标是不需要任何乐器工具，让所有人都可以创造美妙的音乐。
 
+## 失败结果与重试
+
+错误对象可能包含可选的布尔字段 `error.retryable`。只有当它为 `true` 时，才表示此次失败允许使用相同参数稍后重新请求，例如明确未受理的临时限流或服务容量不足。建议使用退避间隔并限制重试次数。重试成功的请求按正常规则计费。
+
+`retryable: false` 表示不应原样重试。字段缺失时，不要仅根据 HTTP 500、`busy` 或错误文字自动重发。缺参数、素材格式或时长不符、内容审核及失效资源应先修正。提交超时、连接中断、已受理任务的轮询或媒体交付失败，应优先使用原 `task_id` 查询任务；重新提交可能创建新的歌曲。该标记描述的是原公共操作，不是某个内部处理步骤。
+
 以下是模型更新的进度：
 
 | 版本    | model           | 上线时间   | lyric 限制 | style 限制 | 歌曲最长时长 |
@@ -27,21 +33,13 @@ Suno 现已支持 `chirp-v6`、`chirp-v6-wild` 和 `chirp-v6-mini`。推荐使�
 
 然而 Suno 官方是并没有提供 API 的，AceDataCloud 提供了一套 Suno 的 API，模拟对接了 Suno 官方，可以方便快捷地生成想要的音乐。
 
-## 申请和使用
+## 准备歌曲请求
 
-要使用 Suno Audios Generation API，首先到 [Ace Data Cloud 控制台](https://platform.acedata.cloud/console/applications) 获取您的 API Token，留作备用。
-
-![](https://cdn.acedata.cloud/dvc3cg.jpg)
-
-如果你尚未登录或注册，会自动跳转到登录页面邀请你注册和登录，完成后会自动返回当前页面。
-
-**一个 API Token 即可调用平台所有服务，无需为每个服务单独申请。** 首次申请会赠送免费额度，可免费体验；额度不足时可在 [控制台](https://platform.acedata.cloud/console/coin) 充值通用余额。
-
-> 📘 完整文档：[Suno Audios Generation API →](https://platform.acedata.cloud/documents/suno-audios)
+登录[应用列表](https://platform.acedata.cloud/console/applications)，打开通用应用并复制 **API KEY**。在 [Suno 歌曲调试页](https://platform.acedata.cloud/documents/suno-audios)可以直接选择应用；在自己的代码里将复制的值填入 `Authorization: Bearer {token}`。使用受限密钥提交异步歌曲时，还需要开放任务查询接口。
 
 ## 基本使用
 
-想些什么歌曲，可以任意输入一段文字，比如我想生成一个关于圣诞的歌曲，就可以输入 `a song for Christmas`，如图所示：
+第一次可以用灵感模式生成歌曲。在 `prompt` 中填入 `a song for Christmas`，保留默认的 `action: "generate"` 和 `custom: false`。同步响应中的 `data[].audio_url` 可直接试听；异步提交时，保存 `task_id` 并用[歌曲任务查询](https://platform.acedata.cloud/documents/suno-tasks-integration)获取结果。
 
 <p><img src="https://cdn.acedata.cloud/2kuuup.png" width="500" className="m-auto" /></p>
 
@@ -158,7 +156,8 @@ Suno 现已支持 `chirp-v6`、`chirp-v6-wild` 和 `chirp-v6-mini`。推荐使�
     - error：失败
   - id：歌曲 ID
   - title：歌曲的标题
-  - image_url：歌曲的封面图片
+  - image_url：歌曲的原始封面图片 URL，可直接用于展示。
+  - image_large_url：歌曲的高清原始封面 URL，有高清图时返回。需要长期保留封面时，请自行下载保存。
   - lyric：歌曲的歌词
   - audio_url：歌曲的终态音频地址。平台会优先返回 Ace Data Cloud CDN 地址；若持久化失败，可能返回原始媒体地址，请及时下载。
   - video_url：歌曲的视频文件，打开就是一个 mp4 视频。
@@ -1955,6 +1954,7 @@ print(response.text)
 | 403         | `forbidden`   | `Song Description contained producer tag`                       |
 | 403         | `forbidden`   | `Generic openAI error`                                          |
 | 403         | `forbidden`   | `Prompt flagged for moderation`                                 |
+| 429         | `too_many_requests` | `Too many requests. Please try again later.`                 |
 | 500         | `api_error`   | `Unable to generate lyrics from song description`               |
 | 500         | `api_error`   | `job failed with unknown error`                                 |
 | 500         | `api_error`   | `service under maintenance, generation paused`                  |
@@ -1963,3 +1963,7 @@ print(response.text)
 | 500         | `suno_model_unavailable` | `The selected model is unavailable for this operation. Contact support with the trace ID.` |
 | 500         | `suno_processing_failed` | `Music processing returned no audio. Contact support with the trace ID.` |
 | 504         | `timeout`     | `timeout while waiting for audio generation`                    |
+
+对于明确尚未受理的临时限流，平台可能在本次请求的时间预算内等待后进行有限次数重试。若最终仍返回 `429`（`too_many_requests`），请稍后再试；失败请求不收费。
+
+使用 `async=true` 或 `callback_url` 时，收到 `task_id` 仅表示任务已创建，不代表生成成功。请通过回调或 [Suno Tasks API](https://platform.acedata.cloud/documents/suno-tasks) 确认原任务的最终结果；在终态明确前不要重复提交，以免创建重复任务。

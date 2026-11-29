@@ -1,16 +1,48 @@
 ---
-title: "GPT-Live reaaliaikainen äänikeskustelu"
+title: "OpenAI Live API:n hakeminen ja käyttö"
 description: "OpenAI generation API guide - Ace Data Cloud"
 ---
 
-GPT-Live tukee samanaikaista kuuntelua ja puhumista, kaksisuuntaisia tekstityksiä sekä taustatehtäviä. Studion ChatGPT-äänipuhelut käyttävät `gpt-live-1`-mallia puheen käsittelyyn, ja monimutkaiset kysymykset käsittelee edelleen tällä hetkellä valittu chat-malli.
+OpenAI Live API tarjoaa reaaliaikaisia äänikeskusteluja mallin `gpt-live-1` avulla ja tukee samanaikaista kuuntelua ja puhumista, kaksisuuntaista tekstitystä sekä taustatehtävien delegointia. Tässä artikkelissa esitellään koko käyttöönottoprosessi API-tokenin hankkimisesta ja istunnon määrittämisestä äänen lähettämiseen ja vastaanottamiseen sekä puhelun päättämiseen.
 
-## Yhteys
+## Hakuprosessi
 
-Yhdistä `wss://realtime.acedata.cloud/v1/live/sessions`-osoitteeseen alustan API-tokenilla. Studio- tai chat-palvelun tunnistetietoja varten käytetään osoitetta `wss://realtime.acedata.cloud/aichat2/live`. Palvelin todentaa `Authorization: Bearer <token>` -otsakkeella; selain välittää tunnistetiedot WebSocket-aliprotokollan kautta, jotta niitä ei kirjoiteta URL-osoitteeseen:
+1. Avaa [Ace Data Cloud -hallintapaneeli](https://platform.acedata.cloud/console/applications), avaa kirjautumisen jälkeen **Yleiset sovellukset** ja napsauta **API KEY** -kohdan oikealla puolella olevaa kopiointipainiketta.
+2. Tallenna token oman palvelimesi ympäristömuuttujiin. Yhdellä yleisellä API-tokenilla voi kutsua alustan kaikkia palveluita; jos käytät tiettyyn palveluun rajattuja tunnistetietoja, varmista, että niillä on oikeus kutsua OpenAI Live APIa.
+3. Varmista, että tilillä on käytettävissä saldoa; jos saldo ei riitä, napsauta ”Lataa saldoa” -painiketta.
+
+![Ace Data Cloud API Keyn hankkiminen](https://cdn.acedata.cloud/dvc3cg.jpg)
+
+> Täydellinen parametridokumentaatio: [OpenAI Live API](https://platform.acedata.cloud/documents/openai-live). Selainsovelluksissa tulee käyttää rajattuja tunnistetietoja ja välttää pitkäaikaisen API-tokenin kovakoodaamista käyttöliittymään.
+
+## Peruskäyttö
+
+### Istunnon parametrien täyttäminen
+
+Avaa [OpenAI Live APIn parametrisivu](https://platform.acedata.cloud/documents/openai-live), valitse tai täytä `authorization` ja muokkaa sitten pyynnön rungossa olevaa `session.start`-viestiä. Oikealla olevat JavaScript- ja Python-esimerkit päivittyvät parametrien mukana.
+
+| Kenttä                       | Tyyppi  | Kuvaus |
+| ---------------------------- | ------- | ---------------------------------------------------------------- |
+| `type`                       | string  | Ensimmäinen viesti on aina `session.start`. |
+| `session`                    | object  | Pakollinen, istunnon asetukset. |
+| `session.model`              | string  | Malli, aina `gpt-live-1`. |
+| `session.instructions`       | string  | Valinnainen, puheavustajan toimintaa ja vastauksia koskevat vaatimukset. |
+| `session.audio.format`       | object  | Äänimuoto, aina `{"type":"audio/pcm","rate":24000}`, eli 24 kHz:n yksikanavainen PCM16. |
+| `session.audio.output.voice` | string  | Valinnainen, ääni valitaan puhelun alkaessa, oletus on `marin`; tuetut äänet löytyvät parametrisivulta. |
+| `session.delegation`         | object  | Taustatehtävien delegointitapa, aina `{"type":"client"}`; sovelluksesi käsittelee taustatehtävät. |
+| `session.store`              | boolean | Tallennetaanko äänite; tällä hetkellä aina `false`. |
+
+Tämä rajapinta lähettää ja vastaanottaa JSON-viestejä WebSocketin kautta. HTTP GET -pyyntöä käytetään vain yhteyden muodostamiseen, ja sivulla näkyvä pyynnön runko on ensimmäinen onnistuneen yhteyden muodostamisen jälkeen lähetettävä WebSocket-viesti. ”Yhdistä”-painikkeen napsauttaminen muodostaa istunnon ja lähettää kyseisen viestin; äänen tallennus ja toisto on toteutettava sovelluksessasi.
+
+### Yhteyden muodostaminen
+
+Yleiset tai OpenAI-palvelun tunnistetiedot käyttävät osoitetta `wss://realtime.acedata.cloud/v1/live/sessions`; chat-palvelun tunnistetiedot käyttävät osoitetta `wss://realtime.acedata.cloud/aichat2/live`. Palvelin todentaa pyynnön otsakkeella `Authorization: Bearer <token>`. Selain välittää tunnistetiedot WebSocket-aliprotokollilla `live` ja `acedata-token.<token>`.
+
+Alla käytetään esimerkkinä yleistä API-tokenia. Korvaa `<YOUR_API_TOKEN>` hankkimallasi tokenilla:
 
 ```javascript
-const socket = new WebSocket('wss://realtime.acedata.cloud/aichat2/live', [
+const token = '<YOUR_API_TOKEN>';
+const socket = new WebSocket('wss://realtime.acedata.cloud/v1/live/sessions', [
   'live', `acedata-token.${token}`
 ]);
 socket.onopen = () => socket.send(JSON.stringify({
@@ -23,24 +55,63 @@ socket.onopen = () => socket.send(JSON.stringify({
     store: false
   }
 }));
+
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'session.started') {
+    console.log('会话已开始，可以发送音频');
+  } else if (event.type === 'session.input_transcript.delta' ||
+             event.type === 'session.output_transcript.delta') {
+    console.log(event.type, event.delta);
+  } else if (event.type === 'session.output_audio.delta') {
+    // 将 event.delta 的 Base64 解码为 PCM16，按顺序加入音频播放队列。
+  } else if (event.type === 'session.closed') {
+    console.log('最终用量', event.usage);
+    socket.close();
+  } else if (event.type === 'error') {
+    console.error(event.error);
+  }
+};
 ```
 
-Odota `session.started`-tapahtumaa ja lähetä sitten jatkuvasti `session.input_audio.append`-tapahtumia, joissa `audio` on Base64-koodattua raakaa 24 kHz:n, monokanavaista, 16-bittistä little-endian PCM-ääntä ilman WAV-tiedoston otsaketta. Lähetä ääni todellisen näytteenottotaajuuden mukaan, ja säilytä jatkuvuus myös hiljaisissa jaksoissa.
+### Äänen lähettäminen ja tulosten vastaanottaminen
 
-Toista `session.output_audio.delta.delta` järjestyksessä. Käyttäjän ja avustajan tekstitykset tulevat vastaavasti tapahtumista `session.input_transcript.delta` ja `session.output_transcript.delta`; säilytä kunkin osuuden `delta`, `start_ms` ja `end_ms`; kummankin osapuolen tekstitykset voivat kasvaa samanaikaisesti. Livessä ei ole yksittäisen puhevastauksen päättymistapahtumaa, joten ”vastaa parhaillaan” -tila tulee päivittää paikallisen toistojonon perusteella.
+Kun `session.started` on vastaanotettu, lähetä jatkuvasti `session.input_audio.append`-viestejä, joissa `audio` on 24 kHz:n, yksikanavaisen, 16-bittisen little-endian-PCM-raakadatan Base64-esitys ilman WAV-tiedoston otsaketta. Sovellus voi esimerkiksi lähettää jokaisen tallentamansa äänijakson seuraavasti:
 
-## Taustatehtävät
+```javascript
+function sendAudio(base64Pcm16) {
+  socket.send(JSON.stringify({
+    type: 'session.input_audio.append',
+    audio: base64Pcm16
+  }));
+}
+```
 
-Tällä hetkellä tuetaan `client`-delegointitilaa. Kun `session.delegation.created` vastaanotetaan, sovellus kutsuu omaa taustaansa puheen tekstitysten ja tallennetun kontekstin perusteella ja palauttaa tuloksen `session.thinking.append`- tai `session.commentary.append`-tapahtumalla, mukana vastaava `delegation_id` ja enintään 500 tokenia sisältävä pelkkää tekstiä oleva `content`. Tulosten tulee olla peräisin valmiiksi suoritetuista taustatoiminnoista; puheen keskeytyminen ei tarkoita, että taustatehtävä on peruttu.
+Lähetä ääni todellisen näytteenottonopeuden mukaisesti, ja pidä myös hiljaiset jaksot jatkuvina.
 
-Hallittua Responses-delegointia, tallenteiden tallennusta, `session.update`-toimintoa, istunnon palautusta tai automaattista uudelleenyhdistämistä ei toistaiseksi tueta. Malli on kiinteästi `gpt-live-1`, ääni on kiinteästi 24 kHz PCM16, ja äänenväri valitaan puhelun alkaessa. Vanhaa Realtime API:a voi edelleen käyttää.
+Toista `session.output_audio.delta.delta` järjestyksessä. Käyttäjän ja avustajan tekstitykset tulevat vastaavasti tapahtumista `session.input_transcript.delta` ja `session.output_transcript.delta`; säilytä kunkin jakson `delta`, `start_ms` ja `end_ms`. Molempien osapuolten tekstitykset voivat kasvaa samanaikaisesti. Livessä ei ole yksittäisen äänivastauksen päättymistapahtumaa, joten ”Vastaa parhaillaan” -tila tulee päivittää paikallisen toistojonon perusteella.
 
-## Laskutus ja puhelun lopettaminen
+## Taustatehtävien delegointi
 
-Puheesta laskutetaan aktiivisen istunnon keston mukaan: **0.01 Credits/sekunti eli 0.6 Credits/minuutti**. Laskutusta ei pyöristetä ylöspäin täysiin minuutteihin. Käyttäjän puhe, avustajan puhe, hiljaisuus, molempien osapuolten hiljaisuus sekä taustatehtävien odotusaika ovat kaikki laskutettavia. Taustamallien tai työkalujen kutsuista laskutetaan erikseen vastaavan API:n mukaisesti. Credits-yksiköiden dollarimääräinen hinta riippuu latauspaketista; katso ajantasainen hinta hallintapaneelista.
+Tällä hetkellä tuetaan `client`-delegointitilaa. Vastaanotettuaan `session.delegation.created`-tapahtuman sovellus kutsuu omaa taustajärjestelmäänsä puhetekstityksen ja tallennetun kontekstin perusteella ja palauttaa tuloksen tapahtumalla `session.thinking.append` tai `session.commentary.append` sekä liittää mukaan vastaavan `delegation_id`-tunnisteen ja enintään 500 tokenin pituisen pelkkää tekstiä sisältävän `content`-kentän. Tulosten tulee olla peräisin suoritetuista taustatoiminnoista; puheen keskeytyminen ei tarkoita, että taustatehtävä olisi peruutettu.
 
-`session.usage.updated.usage.seconds` on kumulatiivinen käyttömäärä. Jos vastaanotetaan ensin 12 sekuntia ja sitten 15 sekuntia, kokonaismäärä on 15 sekuntia. Alusta laskuttaa vain lisätyn keston eikä laske tilannevedoksia uudelleen yhteen.
+Hallinnoitua Responses-delegointia, äänitteiden tallennusta, `session.update`-toimintoa, istunnon jatkamista tai automaattista uudelleenyhdistämistä ei toistaiseksi tueta. Malli on aina `gpt-live-1`, ääni on aina 24 kHz:n PCM16-muodossa ja ääni valitaan puhelun alkaessa. Vanhaa Realtime APIa voi edelleen käyttää.
 
-Lähetä lopetettaessa `session.close` ja jatka vastaanottamista, kunnes saat `session.closed`. Sulje sitten yhteys ja vapauta mikrofoni. Pakotettu katkaisu voi estää lopullisen käyttömäärän vahvistamisen, joten käyttöliittymän on ilmoitettava tästä selkeästi. Yhteys päättyy, jos saldo ei riitä, laskutus epäonnistuu tai istuntoraja saavutetaan. Yksittäinen puhelu voi kestää oletusarvoisesti enintään 30 minuuttia.
+## Puhelun päättäminen
 
-Parametrivirheet palautetaan `error`-tapahtuman kautta; `error.client_event_id` vastaa epäonnistunutta komentoa. Jos käynnistys epäonnistuu, lopeta tallennus ja näytä virhe, jotta toistuvat pyynnöt eivät aiheuta uusia maksuja.
+Lähetä lopuksi seuraava viesti ja jatka vastaanottamista, kunnes saat `session.closed`-tapahtuman; sulje sitten yhteys ja vapauta mikrofoni:
+
+```javascript
+socket.send(JSON.stringify({ type: 'session.close' }));
+```
+
+Yhteyden pakotettu katkaiseminen voi johtaa siihen, ettei lopullista käyttömäärää vahvisteta, mistä käyttöliittymän tulee ilmoittaa selvästi. Yhteys päättyy, jos saldo ei riitä, laskutus epäonnistuu tai istunnon raja saavutetaan. Oletusarvoisesti yksi puhelu kestää enintään 30 minuuttia.
+
+## Laskutus
+
+Ääni laskutetaan aktiivisen istunnon keston mukaan: **0,01 Credits/sekunti eli 0,6 Credits/minuutti**, ilman ylöspäin pyöristämistä täysiin minuutteihin. Käyttäjän puhe, avustajan puhe, hiljaiset jaksot, molempien osapuolten hiljaisuus ja taustatehtävien odottamiseen kuluva aika laskutetaan kaikki. Taustamallien tai työkalujen kutsut laskutetaan erikseen vastaavan APIn mukaisesti. Credits-yksiköiden dollarimääräinen hinta riippuu saldon latauspaketista; voimassa oleva hinta näkyy hallintapaneelissa.
+
+`session.usage.updated.usage.seconds` on kumulatiivinen käyttömäärä. Jos esimerkiksi ensin vastaanotetaan 12 sekuntia ja sen jälkeen 15 sekuntia, kokonaismäärä on 15 sekuntia. Alusta laskuttaa vain lisäajan eikä laske tilannekuvia toistuvasti yhteen.
+
+## Virheenkäsittely
+Parametrivirheet palautetaan `error`-tapahtuman kautta; `error.client_event_id` vastaa epäonnistunutta komentoa. Jos käynnistys epäonnistuu, tallennus tulee pysäyttää ja virhe näyttää, jotta toistuvat pyynnöt eivät aiheuta uusia kuluja. Jos tunnistetiedot ovat virheelliset, tarkista, onko Token kokonainen, onko sillä tarvittavat oikeudet kyseiseen palveluun ja vastaako käytetty yhteysosoite tunnistetietojen tyyppiä.
