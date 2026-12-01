@@ -218,6 +218,69 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
             self.assertEqual(groups[-1]["group"], sync.MORE_GUIDES["ja"])
             self.assertEqual(groups[-1]["pages"], pages)
 
+    def test_legacy_face_openapi_preserves_routes_without_public_navigation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            backend, previous, output = root / "backend", root / "previous", root / "output"
+
+            def operation(properties: dict) -> dict:
+                return {
+                    "requestBody": {"content": {"application/json": {
+                        "schema": {"type": "object", "properties": properties},
+                    }}},
+                    "responses": {"200": {"content": {"application/json": {
+                        "example": {"image_url": "https://example.test/old.png"},
+                    }}}},
+                }
+
+            source, legacy = [], {"openapi": "3.0.0", "paths": {}}
+            for path in sorted(sync.LEGACY_FACE_PATHS):
+                api_id = path.rsplit("/", 1)[-1]
+                source.append({"id": api_id, "path": path})
+                normal = {"image_url": {"type": "string"}}
+                old, current = dict(normal), dict(normal)
+                if path == "/face/detect-live":
+                    old["face_model_version"] = {"type": "number"}
+                    current["face_model_version"] = {"type": "string", "enum": ["3.0"], "example": "3.0"}
+                elif path == "/face/swap":
+                    current["async"] = {"type": "boolean"}
+                legacy["paths"][path] = {"post": operation(old)}
+                sync.write_json(backend / "openapi" / f"{api_id}.json", {"paths": {path: {"post": operation(current)}}})
+            service = {"alias": "face-change", "private": True, "apis": source}
+            mapping = backend / "cost" / "service_api_mapping.json"
+            sync.write_json(mapping, [service])
+            sync.write_json(previous / sync.LEGACY_FACE_OPENAPI, legacy)
+
+            sync.sync_legacy_face_openapi(backend, output, previous)
+            result = sync.load_json(output / sync.LEGACY_FACE_OPENAPI)
+            self.assertEqual(set(result["paths"]), sync.LEGACY_FACE_PATHS)
+            live_schema = result["paths"]["/face/detect-live"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+            swap_schema = result["paths"]["/face/swap"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+            self.assertEqual(live_schema["properties"]["face_model_version"], {"type": "string", "enum": ["3.0"], "example": "3.0"})
+            self.assertEqual(swap_schema["properties"]["async"], {"type": "boolean"})
+            self.assertFalse(sync.invalid_openapi_response_artifact_urls(result))
+
+            nav = {"navigation": {"languages": [{"language": "en", "tabs": [
+                {"tab": "Guides", "groups": [{"group": "Start", "pages": []}]},
+                {"tab": "API", "groups": [
+                    {"group": "Legacy Face", "openapi": {"source": "/openapi/face.json", "directory": "api-reference/face"}},
+                    {"group": "Public", "openapi": {"source": "/openapi/public.json", "directory": "api-reference/public"}},
+                ]},
+            ]}]}}
+            sync.write_json(output / "docs.json", nav)
+            sync.write_json(output / "openapi/public.json", {"info": {"title": "Public"}})
+            sync.refresh_generated_navigation(output, ["en"], {})
+            self.assertEqual(sync.get_documented_service_aliases(output), {"public"})
+            self.assertNotIn("/openapi/face.json", (output / "docs.json").read_text())
+            self.assertNotIn("/openapi/face.json", (output / "en/api-reference.mdx").read_text())
+            self.assertIn("/openapi/public.json", (output / "en/api-reference.mdx").read_text())
+
+            source[0]["private"] = True
+            sync.write_json(mapping, [service])
+            withheld = root / "withheld"
+            sync.sync_legacy_face_openapi(backend, withheld, previous)
+            self.assertFalse((withheld / sync.LEGACY_FACE_OPENAPI).exists())
+
     def test_guide_description_uses_output_language(self) -> None:
         self.assertEqual(sync.guide_description("zh-Hans", "Gemini"), "Gemini 集成指南 - Ace Data Cloud")
         self.assertEqual(sync.guide_description("en", "Gemini"), "Gemini integration guide - Ace Data Cloud")
