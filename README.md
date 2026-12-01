@@ -23,6 +23,10 @@ links with `mint broken-links`. Navigation and site settings live in `docs.json`
   document links are made absolute instead of being interpreted as Docs routes.
 - `openapi/` contains specs for APIs with public platform document records;
   private markers and temporary publication holds are still enforced.
+  The existing `/openapi/face.json` compatibility URL retains its seven operations.
+  The sync refreshes the two request fields from their Backend definitions and
+  sanitizes old response URLs. The compatibility file stays outside navigation
+  and does not qualify Face for the regular documentation registry.
 - Generated navigation is reconciled atomically with pages: Coding translations,
   additional public guides, MCP pages, and OpenAPI groups become discoverable;
   retired generated links are removed. Existing editorial groups are preserved.

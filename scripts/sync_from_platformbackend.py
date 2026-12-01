@@ -33,6 +33,15 @@ SHARED_GUIDE_ALIASES = {"kling_assets": ("kling_elements", "kling_voices")}
 TRANSACTION_FILE = ".docs-sync-transaction.json"
 BACKUP_DIR = ".docs-sync-backup"
 EXACT_MAP_PATH = Path(__file__).parent / "data" / "coding-docs-map.json"
+LEGACY_FACE_OPENAPI = Path("openapi/face.json")
+LEGACY_FACE_PATHS = frozenset({
+    "/face/analyze", "/face/beautify", "/face/cartoon", "/face/change-age",
+    "/face/change-gender", "/face/detect-live", "/face/swap",
+})
+LEGACY_FACE_FIELDS = {
+    "/face/detect-live": "face_model_version",
+    "/face/swap": "async",
+}
 GUIDE_DESCRIPTIONS = {
     "zh-Hans": "{service} 集成指南 - Ace Data Cloud",
     "zh-Hant": "{service} 整合指南 - Ace Data Cloud",
@@ -728,8 +737,12 @@ def collect_page_paths(value: Any, result: list[str]) -> None:
             collect_page_paths(item, result)
 
 
+def discoverable_openapi_specs(root: Path) -> list[Path]:
+    return sorted(path for path in (root / "openapi").glob("*.json") if path.relative_to(root) != LEGACY_FACE_OPENAPI)
+
+
 def get_documented_service_aliases(output_dir: Path) -> set[str]:
-    aliases = {path.stem for path in (output_dir / "openapi").glob("*.json")}
+    aliases = {path.stem for path in discoverable_openapi_specs(output_dir)}
     docs_json = load_json(output_dir / "docs.json")
     page_paths: list[str] = []
     collect_page_paths(docs_json.get("navigation", {}), page_paths)
@@ -1112,6 +1125,47 @@ def sync_openapi(backend_dir: Path, output_dir: Path, services: list[dict[str, A
     log(f"  wrote {generated} OpenAPI specs")
 
 
+def sync_legacy_face_openapi(backend_dir: Path, output_dir: Path, previous_dir: Path) -> None:
+    """Refresh two request fields at the already-published Face OpenAPI URL."""
+    previous = previous_dir / LEGACY_FACE_OPENAPI
+    if not previous.is_file():
+        return
+    legacy = load_json(previous)
+    if set(legacy["paths"]) != LEGACY_FACE_PATHS:
+        raise RuntimeError("Legacy Face OpenAPI path inventory changed")
+
+    services = load_json(backend_dir / "cost" / "service_api_mapping.json")
+    service = next((record for record in services if record["alias"] == "face-change"), None)
+    if not service:
+        return
+    apis = {api["path"]: api for api in service.get("apis", []) if api["path"] in LEGACY_FACE_PATHS}
+    if set(apis) != LEGACY_FACE_PATHS or any(api.get("private") for api in apis.values()):
+        log("Omitting legacy Face OpenAPI because a mapped operation is missing or private")
+        return
+
+    definitions = {path: load_openapi_spec(backend_dir, api["id"]) for path, api in apis.items()}
+    if any(not spec or spec.get("x-private") or path in PRIVATE_API_PATHS
+           or "post" not in spec.get("paths", {}).get(path, {}) for path, spec in definitions.items()):
+        log("Omitting legacy Face OpenAPI because a source operation is missing or held")
+        return
+
+    def request_properties(document: dict[str, Any], path: str) -> dict[str, Any]:
+        return document["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+
+    fields_to_refresh = ("type", "enum", "example", "default")
+    for path, field in LEGACY_FACE_FIELDS.items():
+        current = request_properties(definitions[path], path)[field]
+        properties = request_properties(legacy, path)
+        retained = {key: value for key, value in properties.get(field, {}).items() if key not in fields_to_refresh}
+        retained.update({key: current[key] for key in fields_to_refresh if key in current})
+        properties[field] = retained
+
+    for path_item in legacy["paths"].values():
+        operation = path_item["post"]
+        operation["responses"] = sanitize_artifact_values(operation["responses"], {"image": 0, "video": 0, "audio": 0})
+    write_json(output_dir / LEGACY_FACE_OPENAPI, legacy)
+
+
 # overview is hand-authored; every other MCP page is generated in every locale.
 MANUAL_MCP_PAGES = {"overview.mdx"}
 MORE_GUIDES = {
@@ -1296,6 +1350,8 @@ def organize_api_guides(root: Path, locale: str, groups: list[dict[str, Any]]) -
 
 def refresh_generated_navigation(root: Path, languages: list[str], exact_records: dict[str, Any]) -> None:
     config = load_json(root / "docs.json")
+    specs = discoverable_openapi_specs(root)
+    spec_paths = {str(spec.relative_to(root)) for spec in specs}
     for language in config["navigation"]["languages"]:
         locale = language["language"]
         if locale not in languages:
@@ -1306,9 +1362,9 @@ def refresh_generated_navigation(root: Path, languages: list[str], exact_records
         api_tab = next((tab for tab in tabs if any("openapi" in group for group in tab.get("groups", []))), None)
         if api_tab:
             api_tab["groups"] = [group for group in api_tab["groups"]
-                                 if "openapi" not in group or (root / group["openapi"]["source"].lstrip("/")).is_file()]
+                                 if "openapi" not in group or group["openapi"]["source"].lstrip("/") in spec_paths]
             known_specs = {group["openapi"]["source"] for group in api_tab["groups"] if "openapi" in group}
-            for spec in sorted((root / "openapi").glob("*.json")):
+            for spec in specs:
                 source = f"/openapi/{spec.name}"
                 if source not in known_specs:
                     directory = f"api-reference/{spec.stem}" if locale == "zh-Hans" else f"{locale}/api-reference/{spec.stem}"
@@ -1316,7 +1372,7 @@ def refresh_generated_navigation(root: Path, languages: list[str], exact_records
                                                "openapi": {"source": source, "directory": directory}})
             index_path = f"{locale}/api-reference"
             cards = [f'<Card title="{html.escape(load_json(spec)["info"]["title"], quote=True)}" href="/openapi/{spec.name}">OpenAPI JSON</Card>'
-                     for spec in sorted((root / "openapi").glob("*.json"))]
+                     for spec in specs]
             write_text(root / f"{index_path}.mdx", "---\ntitle: " + yaml_quote(api_tab["tab"])
                        + '\n---\n\n<CardGroup cols={2}>\n' + "\n".join(cards) + "\n</CardGroup>\n")
             if not any(index_path in group.get("pages", []) for group in api_tab["groups"]):
@@ -1481,6 +1537,7 @@ def main() -> int:
         # docs.json is committed atomically with generated pages, not cleared.
         shutil.copy2(output_dir / "docs.json", staging_dir / "docs.json")
         sync_openapi(backend_dir, staging_dir, public_services)
+        sync_legacy_face_openapi(backend_dir, staging_dir, output_dir)
         results = sync_document_pages(backend_dir, staging_dir, output_dir, catalogs, routes,
                                       {service["alias"]: service for service in services})
         refresh_generated_navigation(staging_dir, languages, exact_records)
