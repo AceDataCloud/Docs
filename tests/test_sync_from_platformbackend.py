@@ -182,9 +182,12 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
                     {"group": "More guides", "pages": pages},
                 ],
             }]}]}}
+            redirects = [{"source": "/legacy.json", "destination": "https://example.test/schema"}]
+            config["redirects"] = redirects
             sync.write_json(root / "docs.json", config)
             sync.refresh_generated_navigation(root, ["en"], {})
             first = sync.load_json(root / "docs.json")
+            self.assertEqual(first["redirects"], redirects)
             groups = first["navigation"]["languages"][0]["tabs"][0]["groups"]
             by_icon = {group.get("icon"): group for group in groups}
             self.assertEqual(by_icon["music"]["pages"], [{
