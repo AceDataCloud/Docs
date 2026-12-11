@@ -633,6 +633,17 @@ class PublicAssetUrlTests(unittest.TestCase):
         }
         self.assertFalse(sync.invalid_artifact_urls(payload))
 
+    def test_suno_delivery_cdn_urls_follow_public_artifact_rules(self) -> None:
+        path = "/suno/3f8c1800-7a96-4a2b-811f-5fee716a9e32.mp3"
+        self.assertFalse(sync.invalid_artifact_urls({"audio_url": f"https://cdn.acedata2.cloud{path}"}))
+        for url in (
+            f"https://cdn.acedata2.cloud.example.org{path}",
+            f"http://cdn.acedata2.cloud{path}",
+            "https://cdn.acedata2.cloud/examples/audio-placeholder.mp3",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(sync.invalid_artifact_urls({"audio_url": url}))
+
     def test_placeholder_examples_are_rejected(self) -> None:
         payload = {"video_url": "https://cdn.acedata.cloud/examples/video-placeholder.mp4"}
         self.assertTrue(sync.invalid_artifact_urls(payload))
