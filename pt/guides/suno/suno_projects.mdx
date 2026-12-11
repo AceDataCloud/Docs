@@ -1,85 +1,89 @@
 ---
-title: "Guia de Integração do Projeto Suno Studio"
+title: "Guia de integração de projetos do Suno Studio"
 description: "Suno Music Generation API guide - Ace Data Cloud"
 ---
 
-`POST https://api.acedata.cloud/suno/projects` é a interface Beta para gerenciar projetos multifaixa. Use `action` para distinguir entre criar, salvar, gerar candidatos, submeter candidatos e exportar.
+No site oficial, abra um projeto multifaixas a partir de uma música usando **Edit → Open in Studio**, organize o áudio na linha do tempo, gere candidatos e exporte. `/suno/projects` estabelece um fluxo de trabalho semelhante usando estado estruturado e IDs de versão.
+
+![Prévia de um projeto de faixa única do Suno Studio aberto a partir de uma música de teste](https://cdn.acedata.cloud/uploads/9cba7995-c0ab-4d1f-9102-978b9b0be359.jpg)
+
+`POST https://api.acedata.cloud/suno/projects` é uma interface Beta para gerenciar projetos multifaixas. Use `action` para distinguir entre criar, salvar, gerar candidatos, confirmar candidatos e exportar.
 
 ```http
 POST /suno/projects
 Authorization: Bearer YOUR_API_KEY
 Content-Type: application/json
-Idempotency-Key: <novo UUID para cada operação de escrita>
+Idempotency-Key: <每次写操作的新 UUID>
 ```
 
-Exceto por `retrieve`, **cada operação requer** `Idempotency-Key`. A mesma chave com a mesma requisição apenas retorna o resultado original; a mesma chave com uma requisição diferente retorna 409. Quando uma geração cobrada encontrar um timeout de rede ou o resultado da submissão for incerto, primeiro consulte usando o ID da tarefa original ou a mesma chave de idempotência; não troque diretamente a chave para reenviar.
+Exceto para `retrieve`, **todas as operações exigem** `Idempotency-Key`. A mesma chave e a mesma solicitação apenas retornam o resultado original; a mesma chave com uma solicitação diferente retorna 409. Se ocorrer um tempo limite de rede ou o resultado do envio for incerto durante uma geração cobrada, consulte primeiro usando o ID da tarefa original ou a mesma chave de idempotência; não troque a chave e reenvie diretamente.
 
 ## Identificadores e unidades de tempo
 
-| Nome                             | De onde obter                                                                                      | Onde usar                                             |
-| ------------------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------ |
-| `id`                           | `data.id` da resposta de `create`                                                                      | Todas as requisições subsequentes do projeto atual                                      |
-| `version_id`                   | `data.version_id` do mais recente `retrieve`, `save`, `add_track`, `commit_candidate` ou `remove_track` | Modificar, gerar candidatos e exportar; a versão mais recente deve ser usada                              |
-| `audio_id` / `source_audio_id` | `response.data.candidate.audio_id` no estado final de `upload`, ou um ID de áudio concluído existente                                | Referenciar o áudio original ao usar `add_track`, gerar ou substituir                          |
-| `render_audio_id`              | `response.data.audio_id` no estado final de `render`                                                       | Referência de mixagem do projeto para `generate_track`                         |
-| `operation_id`                 | `response.data.operation_id` no estado final de `generate_track` ou `replace_section`                       | `commit_candidate`; geralmente é igual ao `task_id` da tarefa de geração, mas o valor retornado deve ser lido |
-| `candidate_id`                 | `response.data.candidates[].id` no estado final da geração                                                       | Selecionar um candidato para submeter                                         |
-| `track_id`                     | `data.state.tracks[].id` do projeto                                                                | Submeter um candidato ou excluir uma faixa                                        |
-| `task_id`                      | Resposta de submissão de operação assíncrona                                                                                   | Consultar o estado final usando `/suno/tasks`; não é o ID do projeto                   |
+| Nome                           | Onde obter                                                                                 | Onde usar                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `id`                           | `data.id` da resposta de `create`                                                          | Todas as solicitações subsequentes do projeto atual                        |
+| `version_id`                   | `data.version_id` do `retrieve`, `save`, `add_track`, `commit_candidate` ou `remove_track` mais recente | Modificação, geração de candidatos e exportação; deve ser usada a versão mais recente |
+| `audio_id` / `source_audio_id` | `response.data.candidate.audio_id` do estado final de `upload`, ou ID de áudio concluído existente | Referenciar o áudio original em `add_track`, geração ou substituição      |
+| `render_audio_id`              | `response.data.audio_id` do estado final de `render`                                        | Referência da mixagem do projeto para `generate_track`                     |
+| `operation_id`                 | `response.data.operation_id` do estado final de `generate_track` ou `replace_section`      | `commit_candidate`; geralmente igual ao `task_id` da tarefa de geração, mas deve-se ler o valor retornado |
+| `candidate_id`                 | `response.data.candidates[].id` do estado final da geração                                 | Selecionar um candidato para confirmação                                   |
+| `track_id`                     | `data.state.tracks[].id` do projeto                                                        | Confirmar um candidato ou remover uma faixa                               |
+| `task_id`                      | Resposta de envio de uma operação assíncrona                                               | Consultar o estado final usando `/suno/tasks`; não é o ID do projeto      |
 
-`start_seconds` / `end_seconds` são **segundos dentro do áudio de origem**; `start_beats` / `end_beats` são **batidas na linha do tempo do projeto**. `state.timing.bps` é o número de batidas por segundo, com padrão 2. Por exemplo, um clipe de 41 segundos que começa na batida 0 terá como ponto final padrão a batida 82. O intervalo de segundos de `generate_track` é usado para especificar a referência de geração e não garante que o candidato tenha apenas a duração desse intervalo.
+`start_seconds` / `end_seconds` são **segundos dentro do áudio de origem**; `start_beats` / `end_beats` são **batidas na linha do tempo do projeto**. `state.timing.bps` é o número de batidas por segundo, com valor padrão de 2. Por exemplo, para um trecho de 41 segundos que começa na batida 0, o ponto final padrão é a batida 82. O intervalo em segundos de `generate_track` é usado para especificar a referência de geração e não garante que o candidato tenha apenas a duração desse intervalo.
 
 ## Fluxo de operações
 
-| Ordem  | `action`                             | Função                         | Forma de retorno         |
-| --- | ------------------------------------ | -------------------------- | ------------ |
-| 1   | `create`                             | Criar um projeto vazio                      | Dados do projeto síncronos       |
-| 2   | `retrieve`                           | Ler a versão mais recente e o `state` completo          | Dados do projeto síncronos       |
-| 3   | `save`                               | Salvar pela primeira vez ou salvar globalmente o `state` modificado      | Dados do projeto síncronos       |
-| 4   | `upload`                             | Criar material a partir de um endereço de áudio HTTPS           | Tarefa assíncrona         |
-| 5   | `add_track`                          | Colocar o áudio do material no projeto                  | Tarefa assíncrona, atualiza a versão    |
-| 6   | `save`                               | Se for necessário receber candidatos para uma nova faixa, primeiro salve uma faixa-alvo vazia        | Dados do projeto síncronos, atualiza a versão  |
-| 7   | `render`                             | Exportar as faixas audíveis atuais e obter a referência de mixagem `audio_id` | Tarefa assíncrona         |
-| 8   | `generate_track` ou `replace_section` | Gerar candidatos para uma nova faixa ou candidatos de substituição local, respectivamente            | Tarefa assíncrona, não modifica o projeto por enquanto  |
-| 9   | `commit_candidate`                   | Selecionar e submeter um candidato                  | Tarefa assíncrona, atualiza a versão após o sucesso |
-| Opcional  | `remove_track`                       | Excluir a faixa especificada                     | Dados do projeto síncronos, atualiza a versão  |
+| Ordem    | `action`                             | Função                                                        | Forma de retorno                          |
+| -------- | ------------------------------------ | ------------------------------------------------------------- | ----------------------------------------- |
+| 1        | `create`                             | Criar um projeto vazio                                        | Dados do projeto síncronos                |
+| 2        | `retrieve`                           | Ler a versão mais recente e o `state` completo                | Dados do projeto síncronos                |
+| 3        | `save`                               | Salvar pela primeira vez ou salvar integralmente o `state` modificado | Dados do projeto síncronos          |
+| 4        | `upload`                             | Criar um recurso a partir de um endereço de áudio HTTPS       | Tarefa assíncrona                         |
+| 5        | `add_track`                          | Adicionar o áudio do recurso ao projeto                        | Tarefa assíncrona, atualiza a versão      |
+| 6        | `save`                               | Para receber candidatos de uma nova faixa, salvar primeiro uma faixa de destino vazia | Dados do projeto síncronos, atualiza a versão |
+| 7        | `render`                             | Exportar as faixas audíveis atuais e obter o `audio_id` de referência da mixagem | Tarefa assíncrona             |
+| 8        | `generate_track` ou `replace_section` | Gerar candidatos para uma nova faixa ou para uma substituição parcial, respectivamente | Tarefa assíncrona, não modifica o projeto por enquanto |
+| 9        | `commit_candidate`                   | Selecionar e confirmar um candidato                           | Tarefa assíncrona, atualiza a versão após o sucesso |
+| Opcional | `remove_track`                       | Remover a faixa especificada                                  | Dados do projeto síncronos, atualiza a versão |
 
-Se for feita apenas uma substituição local, basta haver um áudio de origem utilizável, não sendo necessário executar `render` primeiro; se o áudio de origem já estiver no projeto, também é possível pular `upload` e `add_track`. `render_audio_id` é apenas a referência obrigatória de `generate_track`.
+Se apenas uma substituição parcial for necessária, basta ter um áudio de origem utilizável; não é necessário executar `render` primeiro. Se o áudio de origem já estiver no projeto, também é possível pular `upload` e `add_track`. `render_audio_id` é uma referência obrigatória apenas para `generate_track`.
 
-Ao submeter uma operação assíncrona, primeiro é retornado `{ "task_id": "...", "trace_id": "..." }`, o que **não significa que a geração foi bem-sucedida**. Consulte periodicamente:
+Ao enviar uma operação assíncrona, primeiro é retornado `{ "task_id": "...", "trace_id": "..." }`, o que **não significa que a geração foi bem-sucedida**. Consulte periodicamente:
 
 ```http
 POST /suno/tasks
 Content-Type: application/json
 
-{"action":"retrieve","id":"task_id retornado na etapa anterior"}
+{"action":"retrieve","id":"上一步返回的 task_id"}
 ```
 
-Uma tarefa só é considerada bem-sucedida quando o registro da tarefa possui `finished_at` e o `response.success` contido nela é `true`; quando `response.success=false`, leia `response.error`. Embora `save` possa incluir `task_id`, ele é concluído de forma síncrona nesta interface. `upload`, `render`, `generate_track` e `replace_section` não modificam a versão do projeto; após o sucesso de `save`, `add_track`, `commit_candidate` e `remove_track`, deve-se obter o novo `version_id`.
+A operação só é considerada bem-sucedida quando o registro da tarefa tem `finished_at` e seu `response.success` é `true`; quando `response.success=false`, leia `response.error`. Embora `save` possa incluir `task_id`, ele é concluído de forma síncrona nesta interface. `upload`, `render`, `generate_track` e `replace_section` não modificam a versão do projeto; após o sucesso de `save`, `add_track`, `commit_candidate` ou `remove_track`, obtenha o novo `version_id`.
 
-## Convenções de requisição
+## Convenções de solicitação
 
-| Parâmetro                | Tipo e escopo aplicável                                                                                   | Descrição                                                              |
-| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `action`          | String obrigatória                                                                                     | Deve ser um nome de operação listado nesta página; uma requisição executa apenas uma operação.                                      |
-| `id`              | String obrigatória exceto para `create`                                                                         | ID do projeto, proveniente de `create.data.id`.                                      |
-| `version_id`      | String obrigatória ao modificar, gerar candidatos e exportar; pode ser omitida no primeiro `save` de um projeto vazio                                                         | Use a versão mais recente; versões antigas serão rejeitadas. `retrieve` não precisa dela.                                 |
-| `Idempotency-Key` | Cabeçalho de requisição obrigatório exceto para `retrieve`, de 1–128 caracteres                                                              | Use uma nova chave para cada nova operação; a mesma chave e a mesma requisição retornam o resultado original, sem gerar novamente ou cobrar novamente.                                   |
-| `async`           | Booleano opcional para `upload`, `add_track`, `generate_track`, `replace_section`, `commit_candidate` e `render` | Essas operações são sempre assíncronas; `false` também não torna a geração síncrona.                                    |
-| `callback_url`    | URL opcional para operações assíncronas                                                                                | Recebe notificações de estado final; quando omitida, consulte `/suno/tasks` pelo `task_id`. Ainda é necessário verificar `response.success`. |
+| Parâmetro         | Tipo e escopo de aplicação                                                               | Descrição                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `action`          | String obrigatória                                                                        | Deve ser um dos nomes de operação listados nesta página; cada solicitação executa apenas uma operação. |
+| `id`              | String obrigatória, exceto para `create`                                                  | ID do projeto, obtido de `create.data.id`.                               |
+| `version_id`      | String obrigatória para modificação, geração de candidatos e exportação; pode ser omitida no primeiro `save` de um projeto vazio | Use a versão mais recente; versões antigas serão rejeitadas. `retrieve` não precisa dele. |
+| `Idempotency-Key` | Cabeçalho obrigatório, exceto para `retrieve`, com 1–128 caracteres                       | Use uma nova chave para cada nova operação; a mesma chave e solicitação retornam o resultado original, sem gerar ou cobrar novamente. |
+| `async`           | Booleano opcional para `upload`, `add_track`, `generate_track`, `replace_section`, `commit_candidate` e `render` | Essas operações são sempre assíncronas; `false` também não torna a geração síncrona. |
+| `callback_url`    | URL opcional para operações assíncronas                                                   | Recebe notificações de estado final; quando omitida, consulte `/suno/tasks` pelo `task_id`. Ainda é necessário verificar `response.success`. |
 
-Os exemplos a seguir demonstram de forma encadeada a transmissão de IDs e versões entre as operações. As respostas listam apenas os campos relacionados à etapa atual; durante a integração, substitua os IDs de exemplo pelos valores de resposta da aplicação atual.
+Os exemplos a seguir mostram, em sequência, a passagem de IDs e versões entre as operações. As respostas listam apenas os campos relacionados à etapa atual; durante a integração, substitua os IDs de exemplo pelos valores de resposta da aplicação atual.
 
 ## Criar e ler projetos
 
-| Operação         | Parâmetro      | Tipo e descrição                              |
-| ---------- | ------- | ---------------------------------- |
-| `create`   | `title` | String obrigatória, de 1–200 caracteres; título do novo projeto.              |
-| `retrieve` | Nenhum parâmetro exclusivo   | Use o `id` do projeto para ler a versão atual e o `state` completo, sem necessidade de chave de idempotência. |
+| Operação   | Parâmetro                | Tipo e descrição                                                              |
+| ---------- | ------------------------ | ----------------------------------------------------------------------------- |
+| `create`   | `title`                  | String obrigatória, com 1–200 caracteres; título do novo projeto.              |
+| `retrieve` | Sem parâmetros específicos | Use o `id` do projeto para ler a versão atual e o `state` completo, sem necessidade de chave de idempotência. |
 
 ### Criar projeto: `create`
 
-Requisição:
+Solicitação:
 
 ```json
 {
@@ -89,33 +93,33 @@ Requisição:
 ```
 
 Resposta:
-
 ```json
 {
   "success": true,
-  "trace_id": "42408a82-988b-4127-ba68-9b89348a7c56",
   "data": {
-    "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-    "title": "Suno Projects Documentation Verification 2026-10-09",
+    "id": "eda0f70b-0cc5-4fa8-bd2d-36f1a3914608",
+    "title": "Window Lights API docs example",
     "state": {
       "tracks": [],
       "timing": {
         "bps": 2
       }
-    }
+    },
+    "archived": false
   }
 }
 ```
 
-### Ler projeto: `retrieve`
-Solicitação：```json
+### Recuperar projeto: `retrieve`
+
+Solicitação:```json
 &#123;
 "action": "retrieve",
 "id": "af0e104a-2a4c-40e0-9c70-7614566824a6"
 &#125;
 
 ```
-Resposta：
+Resposta:
 ```
 
 &#123;
@@ -135,19 +139,19 @@ Resposta：
 
 ```
 
-## Salvar estado do projeto
+## Salvar o estado do projeto
 
 | Parâmetro | Tipo e descrição |
 |---|---|
-| `state` | Objeto obrigatório. Envie o **estado completo do projeto**, não um patch parcial; use como base o `data.state` retornado pela operação de leitura ou modificação mais recente e preserve campos desconhecidos. |
-| `title` | String opcional; quando omitida, utiliza `state.title`; se também não existir, utiliza o título padrão. |
-| `version_id` | Pode ser omitido ao salvar pela primeira vez um novo projeto vazio; depois disso, a versão mais recente deve ser usada. |
+| `state` | Objeto obrigatório. Envie o **estado completo do projeto**, não um patch parcial; use o `data.state` retornado pela operação de leitura ou modificação mais recente como base e preserve os campos desconhecidos. |
+| `title` | String opcional; se omitida, mantém `state.title` ou, se este também não existir, usa o título padrão. |
+| `version_id` | Pode ser omitido ao salvar pela primeira vez um projeto vazio recém-criado; depois disso, é obrigatório usar a versão mais recente. |
 
-`state.timing.bps` deve ser um número positivo, o padrão é 2. `state.tracks` é o array de faixas; a referência `clipId` de clipes de áudio existentes usa o ID do áudio, e `startBeats`, `endBeats`, `readStartBeats` usam unidades de batida do projeto. A forma mais segura de editar é ler o `state` completo, modificar apenas a faixa ou o clipe de destino e depois executar um `save` completo. Uma nova faixa de destino vazia deve ter pelo menos `id` exclusivo, `type:"audio"`, `clips:[]`; consulte o exemplo em “Gerar nova faixa de áudio” para a estrutura completa de uma faixa vazia. Não use diretamente os pontos de batida dos resultados da análise de áudio como coordenadas da linha do tempo do projeto.
+`state.timing.bps` deve ser um número positivo, com valor padrão 2. `state.tracks` é um array de faixas; o `clipId` dos clipes de áudio existentes faz referência ao ID do áudio, e `startBeats`, `endBeats` e `readStartBeats` usam batidas do projeto como unidade. A maneira mais segura de editar é ler o `state` completo, modificar apenas a faixa ou o clipe desejado e depois executar `save` no conjunto. Uma nova faixa de destino vazia deve ter pelo menos um `id` exclusivo, `type:"audio"` e `clips:[]`; consulte o exemplo em “Gerar uma nova faixa de áudio” para ver a estrutura completa de uma faixa vazia. Não use diretamente as marcações de batida dos resultados da análise de áudio como coordenadas da linha do tempo do projeto.
 
 ### Primeiro salvamento: `save`
 
-Um novo projeto não tem `version_id`; omita-o no primeiro salvamento:
+Um projeto recém-criado não tem `version_id`; omita-o no primeiro salvamento:
 ```
 
 &#123;
@@ -163,7 +167,7 @@ Um novo projeto não tem `version_id`; omita-o no primeiro salvamento:
 &#125;
 
 ```
-Resposta：
+Resposta:
 ```
 
 &#123;
@@ -184,18 +188,18 @@ Resposta：
 
 ```
 
-## Carregar áudio e adicionar faixa
+## Enviar áudio e adicionar faixas
 
 | Operação | Parâmetro | Tipo e descrição |
 |---|---|---|
-| `upload` | `audio_url` | URL HTTPS obrigatória, apontando para um áudio publicamente acessível e que você tem o direito de usar. O `candidate.audio_id` no estado final pode ser usado para adicionar uma faixa. |
-| `add_track` | `audio_id` | String obrigatória; o ID de áudio de um recurso concluído, não uma URL. |
-| `add_track` | `name`、`color` | Strings opcionais; o nome da faixa usa por padrão o título do áudio, a cor recomendada é `#RRGGBB`, e o padrão é `#7251F7`. |
+| `upload` | `audio_url` | URL HTTPS obrigatória, apontando para um áudio acessível publicamente e que você tenha direito de usar. O `candidate.audio_id` no estado final pode ser usado para adicionar uma faixa. |
+| `add_track` | `audio_id` | String obrigatória; o ID de áudio do material concluído, não uma URL. |
+| `add_track` | `name`、`color` | Strings opcionais; o nome da faixa usa por padrão o título do áudio, a cor recomendada é `#RRGGBB` e o padrão é `#7251F7`. |
 | `add_track` | `title` | String opcional; também modifica o título do projeto, normalmente omitida. |
-| `add_track` | `start_beats`、`end_beats` | Números não negativos opcionais, o ponto final deve ser maior que o ponto inicial; por padrão começa na batida 0, e o ponto final é calculado pela duração do áudio e `timing.bps`. |
-| `add_track` | `gain` | Número não negativo opcional, o padrão é 1; coeficiente de volume do clipe e da faixa. |
+| `add_track` | `start_beats`、`end_beats` | Números não negativos opcionais, o ponto final deve ser maior que o inicial; por padrão, começa na batida 0 e o ponto final é calculado com base na duração do áudio e em `timing.bps`. |
+| `add_track` | `gain` | Número não negativo opcional, com valor padrão 1; coeficiente de volume do clipe e da faixa. |
 
-### Carregar recurso: `upload`
+### Enviar material: `upload`
 
 ```
 
@@ -208,7 +212,7 @@ Resposta：
 &#125;
 
 ```
-Resposta de aceitação：
+Resposta de aceitação:
 ```
 
 &#123;
@@ -217,7 +221,7 @@ Resposta de aceitação：
 &#125;
 
 ```
-Estado final da tarefa：
+Estado final da tarefa:
 ```
 
 &#123;
@@ -251,7 +255,7 @@ Estado final da tarefa：
 &#125;
 
 ```
-Resposta de aceitação：
+Resposta de aceitação:
 ```
 
 &#123;
@@ -260,7 +264,7 @@ Resposta de aceitação：
 &#125;
 
 ```
-Estado final da tarefa：
+Estado final da tarefa:
 ```
 
 &#123;
@@ -283,17 +287,17 @@ Estado final da tarefa：
 &#125;
 &#125;
 &#125;
-
 ```
 
-## Gerar nova faixa de áudio
+## 生成新音轨
 
-Os candidatos e a versão do projeto no momento da geração estão vinculados. Primeiro salve uma faixa vazia para receber os candidatos, depois exporte a mixagem atual como referência para geração; após a conclusão da geração, selecione um candidato e envie-o para essa faixa vazia.
+候选与生成时的工程版本绑定。先保存接收候选的空轨道，再导出当前混音作为生成参考；生成完成后选一个候选提交到该空轨道。
 
-### Reservar faixa de destino: `save`
+### 预留目标轨道：`save`
 
-Os candidatos de `generate_track` estão vinculados à versão atual do projeto. No `state` **completo** retornado pelo estado final do `add_track` anterior, adicione a seguinte faixa vazia a `state.tracks` e depois salve com `save`; preserve todos os outros campos existentes como estão:
+`generate_track` 的候选与当前工程版本绑定。在上一条 `add_track` 终态返回的**完整** `state` 上，向 `state.tracks` 添加以下空轨道，再以 `save` 保存；其他已有字段原样保留：
 ```
+
 &#123;
 "id": "bdec15b5-ce96-43fa-b681-26298e013b06",
 "type": "audio",
@@ -310,7 +314,7 @@ Os candidatos de `generate_track` estão vinculados à versão atual do projeto.
 &#125;
 
 ```
-Salvar resposta:
+保存响应：
 ```
 
 &#123;
@@ -325,15 +329,19 @@ Salvar resposta:
 
 ```
 
-### Exportar mixagem de referência: `render`
+### 导出参考混音：`render`
 
-| Parâmetro | Tipo e descrição |
+`render` 输出一份参考混音。省略区间时，与官网 **Full Song** 的整曲导出场景对应。指定起止拍点时，可参考 **Selected Time Range**。官网菜单里的 **Multitrack** 用于分别导出各轨。 [Suno Studio 导出说明](https://help.suno.com/en/articles/13925249)
+
+![Suno Studio 导出菜单中的 Full Song 与 Selected Time Range 入口](https://cdn.acedata.cloud/uploads/f50dc2a5-2fa2-42aa-af59-2256f3e2ab0e.jpg)
+
+| 参数 | 类型与说明 |
 |---|---|
-| `title` | String obrigatória; título do áudio exportado. |
-| `lyrics`、`tags` | Strings opcionais; a letra padrão é `[Instrumental]`, `tags` é a descrição do estilo. |
-| `start_beats`、`end_beats` | Números não negativos opcionais, o ponto final deve ser maior que o ponto inicial; quando omitidos, cobrem todos os clipes audíveis. Clipes silenciados não participam; quando houver faixas solo, apenas as faixas solo serão selecionadas. |
+| `title` | 必填字符串；导出音频标题。 |
+| `lyrics`、`tags` | 可选字符串；歌词默认 `[Instrumental]`，`tags` 为风格描述。 |
+| `start_beats`、`end_beats` | 可选非负数字，终点须大于起点；省略时覆盖所有可听片段。静音片段不参与；有 solo 轨道时只选择 solo 轨道。 |
 
-Após o sucesso, obtenha `render_audio_id` de `response.data.audio_id` no estado final da tarefa.
+成功后从任务终态 `response.data.audio_id` 取 `render_audio_id`。
 
 ```
 
@@ -347,7 +355,7 @@ Após o sucesso, obtenha `render_audio_id` de `response.data.audio_id` no estado
 &#125;
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
 
 &#123;
@@ -356,7 +364,7 @@ Resposta de aceitação:
 &#125;
 
 ```
-Estado final da tarefa:
+任务终态：
 ```
 
 &#123;
@@ -375,19 +383,19 @@ Estado final da tarefa:
 
 ```
 
-### Gerar candidatos: `generate_track`
+### 生成候选：`generate_track`
 
-A cada vez, envie fixamente 2 candidatos.
+每次固定按 2 个候选提交。
 
-| Parâmetro | Tipo e descrição |
+| 参数 | 类型与说明 |
 |---|---|
-| `source_audio_id` | Obrigatório; ID do áudio-fonte concluído. Primeiro adicione o áudio-fonte ao projeto; só depois será possível determinar a posição do candidato. |
-| `render_audio_id` | Obrigatório; `response.data.audio_id` no estado final do `render` acima, não a URL do áudio. |
-| `model` | Obrigatório; opções `chirp-v3-5`, `chirp-v4`, `chirp-v4-5`, `chirp-v4-5-plus`, `chirp-v5`, `chirp-v5-5`, `chirp-v6`, `chirp-v6-wild`, `chirp-v6-mini`. A disponibilidade de combinações específicas depende do estado final da tarefa. |
-| `start_seconds`、`end_seconds` | Números obrigatórios, `0 ≤ start_seconds < end_seconds`; intervalo em segundos dentro do áudio-fonte, não contagem de batidas do projeto, e não garante a duração da saída. |
-| `stem_control_tags` | String obrigatória; descrição da nova parte, por exemplo `add Piano`, `add Drums`, `add Bass`, não é uma enumeração fixa. |
-| `instrumental`、`vocal_gender` | Opcionais; puramente instrumental tem padrão `true`, a preferência vocal pode ser `f`, `m`, `unspecified`, o padrão é `unspecified`. |
-| `title`、`tags`、`negative_tags`、`prompt` | Strings opcionais; são, respectivamente, o título do candidato, o estilo desejado, o estilo a evitar, e o texto ou a dica de letra para a nova parte. |
+| `source_audio_id` | 必填；已完成的源音频 ID。先将源音频加入工程，后续才能确定候选位置。 |
+| `render_audio_id` | 必填；上述 `render` 终态中的 `response.data.audio_id`，不是音频 URL。 |
+| `model` | 必填。新工程推荐 `chirp-v6`、`chirp-v6-wild`、`chirp-v6-mini`。已有集成可沿用此前使用的型号标识，任务终态会返回生成结果。 |
+| `start_seconds`、`end_seconds` | 必填数字，`0 ≤ start_seconds < end_seconds`；源音频内的秒数区间，不是工程拍数，也不保证输出时长。 |
+| `stem_control_tags` | 必填字符串；新增声部描述，例如 `add Piano`、`add Drums`、`add Bass`，不是固定枚举。 |
+| `instrumental`、`vocal_gender` | 可选；纯器乐默认 `true`，声乐偏好可填 `f`、`m`、`unspecified`，默认 `unspecified`。 |
+| `title`、`tags`、`negative_tags`、`prompt` | 可选字符串；分别是候选标题、期望风格、避开的风格、新声部的文本或歌词提示。 |
 
 ```
 
@@ -397,7 +405,7 @@ A cada vez, envie fixamente 2 candidatos.
 "version_id": "cb0a82c9-aa5b-48cc-9395-0528675fc18d",
 "source_audio_id": "b21be571-bfe4-47c1-b59c-2abc55c6f9c3",
 "render_audio_id": "41038732-4dc4-40bf-b00d-2728d99bc26e",
-"model": "chirp-v5",
+"model": "chirp-v6",
 "start_seconds": 12,
 "end_seconds": 20,
 "stem_control_tags": "add Piano",
@@ -407,7 +415,7 @@ A cada vez, envie fixamente 2 candidatos.
 &#125;
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
 
 &#123;
@@ -416,9 +424,8 @@ Resposta de aceitação:
 &#125;
 
 ```
-Estado final da tarefa:
+任务终态：
 ```
-
 &#123;
 "success": true,
 "task_id": "66a7356f-3b2a-4472-bdfd-f7b973380644",
@@ -430,14 +437,14 @@ Estado final da tarefa:
 "candidates": [
 &#123;
 "id": "1a4788a8-6f04-47d7-9698-4199b585b9a8",
-"title": "Documentation Piano Take",
+"title": "Tomada de piano da documentação",
 "state": "complete",
 "duration": 41.76,
 "audio_url": "https://cdn.acedata2.cloud/suno/20f8ffe5063111b1eb866336242e2c0b2b9b7103a8dc0c0c19106cbf50843f86.mp3"
 &#125;,
 &#123;
 "id": "18d6e0a4-2d73-43c3-92e9-be87cf11e139",
-"title": "Documentation Piano Take",
+"title": "Tomada de piano da documentação",
 "state": "complete",
 "duration": 40.96,
 "audio_url": "https://cdn.acedata2.cloud/suno/c1c50a016333e3a037f18f651c0a88061880b3069aee7c6a258d6c9cdc041a6b.mp3"
@@ -445,21 +452,22 @@ Estado final da tarefa:
 ]
 &#125;
 &#125;
+
 ```
 
-Os 12–20 segundos na solicitação são o intervalo de referência do áudio de origem, e o áudio candidato tem cerca de 41 segundos; `start_seconds`/`end_seconds` não são uma garantia da duração de saída.
+请求中的 12–20 秒是源音频参考区间，候选音频约 41 秒；`start_seconds`/`end_seconds` 不是输出时长保证。
 
-### Adotar candidato: `commit_candidate`
+### 采用候选：`commit_candidate`
 
-| Parâmetro | Tipo e descrição |
+| 参数 | 类型与说明 |
 |---|---|
-| `operation_id` | Obrigatório; `data.operation_id` no estado final da tarefa de geração. |
-| `candidate_id` | Obrigatório; o `data.candidates[].id` selecionado. |
-| `track_id` | Obrigatório; `state.tracks[].id` da faixa vazia salva antes da geração. |
-| `start_beats`、`end_beats` | Opcional para candidatos de nova faixa; especifica o intervalo de batidas do projeto e não pode sobrepor-se a clipes existentes na faixa de destino. Quando omitido, reutiliza o ponto inicial do clipe de origem e calcula o ponto final com base na duração do candidato. |
-| `name`、`gain` | Opcional para candidatos de nova faixa; nome do clipe e coeficiente de volume não negativo, sendo `gain` 1 por padrão. |
+| `operation_id` | 必填；生成任务终态 `data.operation_id`。 |
+| `candidate_id` | 必填；所选 `data.candidates[].id`。 |
+| `track_id` | 必填；生成前已保存的空轨道 `state.tracks[].id`。 |
+| `start_beats`、`end_beats` | 新轨候选可选；指定工程拍数范围，不能与目标轨道已有片段重叠。省略时沿用源片段起点并按候选时长计算终点。 |
+| `name`、`gain` | 新轨候选可选；片段名称和非负音量系数，`gain` 默认 1。 |
 
-A geração produz apenas candidatos e **não os coloca automaticamente no projeto**. `commit_candidate` verifica se o candidato ainda pertence à versão atual. Candidatos de substituição parcial só podem ser enviados automaticamente quando a duração real puder corresponder de forma confiável ao áudio de origem completo ou ao intervalo selecionado; caso não corresponda, o projeto original é mantido e um erro é retornado, não sendo possível forçar a montagem por meio de uma estimativa manual de batidas.
+生成只产生候选，**不会自动放入工程**。`commit_candidate` 会检查候选仍属于当前版本。局部替换候选只有在实际时长与完整源音频或选中区间可可靠匹配时才能自动提交；不匹配时保留原工程并返回错误，不能靠手动猜测拍数强行拼接。
 
 ```
 
@@ -474,7 +482,7 @@ A geração produz apenas candidatos e **não os coloca automaticamente no proje
 &#125;
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
 
 &#123;
@@ -483,7 +491,7 @@ Resposta de aceitação:
 &#125;
 
 ```
-Estado final da tarefa:
+任务终态：
 ```
 
 &#123;
@@ -523,22 +531,22 @@ Estado final da tarefa:
 
 ```
 
-### Exportar após o envio
+### 提交后导出
 
-Após enviar o candidato da nova faixa, a exportação da música inteira que incluía esse candidato foi rejeitada. Solicitação e estado final:
+提交新轨候选后，包含该候选的整曲导出被拒绝。请求与终态：
 ```
 
 &#123;
 "action": "render",
 "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
 "version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
-"title": "Suno Projects Docs Mix With Piano",
+"title": "Mixagem da documentação do Suno Projects com piano",
 "lyrics": "[Instrumental]",
 "async": true
 &#125;
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
 
 &#123;
@@ -547,7 +555,7 @@ Resposta de aceitação:
 &#125;
 
 ```
-Estado final da tarefa:
+任务终态：
 ```
 
 &#123;
@@ -556,37 +564,38 @@ Estado final da tarefa:
 "trace_id": "2f376c45-a081-4c2a-b6a5-658401fe8dc0",
 "error": &#123;
 "code": "studio_audio_unavailable",
-"message": "A referenced audio is not available for project rendering. Keep the original project and use a supported audio."
+"message": "Um áudio referenciado não está disponível para a renderização do projeto. Mantenha o projeto original e use um áudio compatível."
 &#125;
 &#125;
 
 ```
+```
 
-O fato de o link do áudio candidato poder ser acessado não significa que o projeto que o contém necessariamente possa ser exportado. Ao receber `studio_audio_unavailable`, o projeto original deve ser mantido e a disponibilidade dos áudios referenciados deve ser verificada.
+候选音频链接可读取，不代表包含它的工程一定能导出。收到 `studio_audio_unavailable` 时，应保留原工程并检查所引用音频的可用性。
 
-## Substituir um clipe existente
+## 替换已有片段
 
-`replace_section` pode usar diretamente o áudio de origem existente, sem a necessidade de primeiro exportar uma mixagem. A geração retorna apenas candidatos; ao enviar, selecione a faixa original que contém o único clipe de origem.
+`replace_section` 可以直接使用已有的源音频，无须先导出混音。生成只返回候选；提交时选择包含唯一源片段的原轨道。
 
-| Parâmetro | Tipo e descrição |
+| 参数 | 类型与说明 |
 |---|---|
-| `source_audio_id` | Obrigatório; ID do áudio de origem concluído a ser substituído. |
-| `model` | Obrigatório; use os modelos públicos listados em “Gerar candidatos”, e a disponibilidade do modelo e da operação é determinada pelo estado final da tarefa. |
-| `start_seconds`、`end_seconds` | Números obrigatórios, `0 ≤ start_seconds < end_seconds ≤ duração do áudio de origem`; intervalo em segundos dentro do áudio de origem. |
-| `prompt`、`replacement_lyrics` | Strings opcionais; a primeira são as letras originais ou o contexto, e a segunda são as novas letras para o intervalo de substituição. |
-| `title`、`tags`、`negative_tags` | Strings opcionais; título do candidato, estilo desejado e estilos a evitar. |
-| `fixed` | Booleano opcional, `false` por padrão; quando definido como `true`, o intervalo deve ser inferior a 26 segundos, e o modelo pode não ser compatível. |
+| `source_audio_id` | 必填；要替换的已完成源音频 ID。 |
+| `model` | 必填；使用“生成候选”中列出的公开模型，模型与操作的可用性以任务终态为准。 |
+| `start_seconds`、`end_seconds` | 必填数字，`0 ≤ start_seconds &lt; end_seconds ≤ 源音频时长`；源音频内的秒数区间。 |
+| `prompt`、`replacement_lyrics` | 可选字符串；前者是原歌词或上下文，后者是替换区间的新歌词。 |
+| `title`、`tags`、`negative_tags` | 可选字符串；候选标题、期望风格和避开的风格。 |
+| `fixed` | 可选布尔值，默认 `false`；设为 `true` 时区间须短于 26 秒，且模型可能不支持。 |
 
-### Gerar candidato de substituição: `replace_section`
+### 生成替换候选：`replace_section`
 
 ```
 
-&#123;
+{
 "action": "replace_section",
 "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
 "version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
 "source_audio_id": "b21be571-bfe4-47c1-b59c-2abc55c6f9c3",
-"model": "chirp-v5",
+"model": "chirp-v6",
 "title": "Documentation Verse Edit",
 "tags": "dreamy Chinese pop",
 "prompt": "[Verse 1]\n晨光洒在海边\n浪花笑得灿烂\n你和我在沙滩\n钟表停止转动\n冰淇淋在融化\n手牵手去散步\n[Chorus]\n风儿轻轻吹过\n心跳不停鼓\n夏天夏天\n时间停在这一天\n笑声回荡\n微蓝天空在身旁",
@@ -594,201 +603,186 @@ O fato de o link do áudio candidato poder ser acessado não significa que o pro
 "start_seconds": 12,
 "end_seconds": 20,
 "async": true
-&#125;
+}
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
-&#123;
-"task_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
-"trace_id": "9f9c0bec-963d-417f-aaf2-0b7f89e0dcbc"
-&#125;
-
+{
+  "task_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
+  "trace_id": "9f9c0bec-963d-417f-aaf2-0b7f89e0dcbc"
+}
 ```
-Estado final da tarefa:
+任务终态：
 ```
-
-&#123;
-"success": true,
-"task_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
-"trace_id": "9f9c0bec-963d-417f-aaf2-0b7f89e0dcbc",
-"data": &#123;
-"id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-"version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
-"operation_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
-"candidates": [
-&#123;
-"id": "c486e799-5f89-4db0-b414-3b666e0db2b3",
-"title": "Documentation Verse Edit",
-"state": "complete",
-"duration": 36,
-"audio_url": "https://cdn.acedata2.cloud/suno/287a448c0e6099b5e66901f363607bcfcf38d06312c344b03a3486bbb4fe037b.mp3"
-&#125;,
-&#123;
-"id": "f0b66dff-9f8e-45f2-b441-c94e2ecd3a11",
-"title": "Documentation Verse Edit",
-"state": "complete",
-"duration": 36,
-"audio_url": "https://cdn.acedata2.cloud/suno/172227abd70f2201081a8f58e4c3b401f1e75fd0b29c03aa95abdb6689bfd0a5.mp3"
-&#125;
-]
-&#125;
-&#125;
-
+{
+  "success": true,
+  "task_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
+  "trace_id": "9f9c0bec-963d-417f-aaf2-0b7f89e0dcbc",
+  "data": {
+    "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
+    "version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
+    "operation_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
+    "candidates": [
+      {
+        "id": "c486e799-5f89-4db0-b414-3b666e0db2b3",
+        "title": "Documentation Verse Edit",
+        "state": "complete",
+        "duration": 36,
+        "audio_url": "https://cdn.acedata2.cloud/suno/287a448c0e6099b5e66901f363607bcfcf38d06312c344b03a3486bbb4fe037b.mp3"
+      },
+      {
+        "id": "f0b66dff-9f8e-45f2-b441-c94e2ecd3a11",
+        "title": "Documentation Verse Edit",
+        "state": "complete",
+        "duration": 36,
+        "audio_url": "https://cdn.acedata2.cloud/suno/172227abd70f2201081a8f58e4c3b401f1e75fd0b29c03aa95abdb6689bfd0a5.mp3"
+      }
+    ]
+  }
+}
 ```
 
-### A duração do candidato não corresponde
+### 候选时长不匹配
 
-Ao enviar um candidato de substituição parcial, `track_id` deve apontar para a faixa original que contém o único segmento de origem, e `start_beats` e `end_beats` devem ser omitidos. A interface só atualizará o projeto quando a duração do candidato puder corresponder de forma confiável ao áudio de origem completo ou ao intervalo selecionado.
+提交局部替换候选时，`track_id` 应指向包含唯一源片段的原轨道，并省略 `start_beats`、`end_beats`。只有候选时长与完整源音频或所选区间可可靠匹配时，接口才会更新工程。
 
-Após selecionar um intervalo de 8 segundos, ambos os candidatos têm 36 segundos, o que não é igual aos 41 segundos do áudio original nem aos 8 segundos selecionados. Ao enviar um dos candidatos, retorna:
+选择 8 秒区间后，两个候选均为 36 秒，既不等于原音频的 41 秒，也不等于所选 8 秒。提交其中一个候选时返回：
+```
+{
+  "action": "commit_candidate",
+  "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
+  "version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
+  "operation_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
+  "candidate_id": "c486e799-5f89-4db0-b414-3b666e0db2b3",
+  "track_id": "b7ee9e97-f517-44d7-af4c-e9dad71498c9",
+  "async": true
+}
+```
+受理响应：
+```
+{
+  "task_id": "2261a2a6-d7fb-42ac-ae58-41005cfc8173",
+  "trace_id": "25c6e92d-e0b9-4f9b-ba35-434635ec7bb3"
+}
+```
+任务终态：
+```
+{
+  "success": false,
+  "task_id": "2261a2a6-d7fb-42ac-ae58-41005cfc8173",
+  "trace_id": "25c6e92d-e0b9-4f9b-ba35-434635ec7bb3",
+  "error": {
+    "code": "bad_request",
+    "message": "Candidate duration does not match the source or selected section. Keep the original track and inspect the candidate before editing."
+  }
+}
 ```
 
-&#123;
-"action": "commit_candidate",
-"id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-"version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
-"operation_id": "e742a2d5-35f1-4a43-b351-c6aa5a744c4c",
-"candidate_id": "c486e799-5f89-4db0-b414-3b666e0db2b3",
-"track_id": "b7ee9e97-f517-44d7-af4c-e9dad71498c9",
-"async": true
-&#125;
+因此原轨道没有被修改。遇到此错误应保留候选供试听和人工处理，不要把它当成已成功拼入工程，也不要自动重提收费生成。
+
+## 删除轨道
+
+`remove_track` 需要当前 `version_id` 和 `state.tracks[].id`；成功后使用返回的新版本。下面删除无法用于整曲导出的候选轨道，并回读工程状态。
 
 ```
-Resposta de aceitação:
+{
+  "action": "remove_track",
+  "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
+  "version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
+  "track_id": "bdec15b5-ce96-43fa-b681-26298e013b06"
+}
+```
+响应：
+```
+{
+  "success": true,
+  "trace_id": "5df2f4b4-6f09-4006-93bd-ad44f4ccb8c1",
+  "data": {
+    "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
+    "version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
+    "removed_track_id": "bdec15b5-ce96-43fa-b681-26298e013b06",
+    "state": {
+      "tracks": [
+        {
+          "id": "b7ee9e97-f517-44d7-af4c-e9dad71498c9"
+        }
+      ]
+    }
+  }
+}
+```
+再次读取工程：
 ```
 
-&#123;
-"task_id": "2261a2a6-d7fb-42ac-ae58-41005cfc8173",
-"trace_id": "25c6e92d-e0b9-4f9b-ba35-434635ec7bb3"
-&#125;
-
-```
-Estado final da tarefa:
-```
-
-&#123;
-"success": false,
-"task_id": "2261a2a6-d7fb-42ac-ae58-41005cfc8173",
-"trace_id": "25c6e92d-e0b9-4f9b-ba35-434635ec7bb3",
-"error": &#123;
-"code": "bad_request",
-"message": "Candidate duration does not match the source or selected section. Keep the original track and inspect the candidate before editing."
-&#125;
-&#125;
-
-```
-
-Portanto, a faixa original não foi modificada. Ao encontrar este erro, mantenha o candidato para audição e processamento manual, não o trate como se já tivesse sido inserido com sucesso no projeto e não reenvie automaticamente uma geração paga.
-
-## Remover faixa
-
-`remove_track` requer o `version_id` atual e `state.tracks[].id`; após o sucesso, use a nova versão retornada. A seguir, remova a faixa candidata que não pode ser usada para exportação da música completa e releia o estado do projeto.
-
-```
-
-&#123;
-"action": "remove_track",
-"id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-"version_id": "1ff01ada-e26b-444e-a618-a91f76754360",
-"track_id": "bdec15b5-ce96-43fa-b681-26298e013b06"
-&#125;
-
-```
-Resposta:
-```
-
-&#123;
-"success": true,
-"trace_id": "5df2f4b4-6f09-4006-93bd-ad44f4ccb8c1",
-"data": &#123;
-"id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-"version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
-"removed_track_id": "bdec15b5-ce96-43fa-b681-26298e013b06",
-"state": &#123;
-"tracks": [
-&#123;
-"id": "b7ee9e97-f517-44d7-af4c-e9dad71498c9"
-&#125;
-]
-&#125;
-&#125;
-&#125;
-
-```
-Leia o projeto novamente:
-```
-
-&#123;
+{
 "success": true,
 "trace_id": "c7613f9b-6484-47b1-83ff-f8a0c1529d8e",
-"data": &#123;
+"data": {
 "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
 "version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
-"state": &#123;
+"state": {
 "tracks": [
-&#123;
+{
 "id": "b7ee9e97-f517-44d7-af4c-e9dad71498c9"
-&#125;
+}
 ]
-&#125;
-&#125;
-&#125;
+}
+}
+}
 
 ```
 
-### Exportar após a remoção
+### 删除后导出
 
-Após remover esta faixa candidata, a faixa de origem original ainda permanece e a exportação é bem-sucedida novamente usando a versão mais recente:
+删除该候选轨道后，原源轨道仍在，使用最新版本再次导出成功：
 ```
 
-&#123;
+{
 "action": "render",
 "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
 "version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
 "title": "Suno Projects Docs Mix After Remove",
 "async": true
-&#125;
+}
 
 ```
-Resposta de aceitação:
+受理响应：
 ```
-
-&#123;
-"task_id": "41c8bcb2-eb98-4da7-8081-7755bcc7be8d",
-"trace_id": "6480a230-7553-4dd1-a8e2-9131dab418a9"
-&#125;
-
+{
+  "task_id": "41c8bcb2-eb98-4da7-8081-7755bcc7be8d",
+  "trace_id": "6480a230-7553-4dd1-a8e2-9131dab418a9"
+}
 ```
-Estado final da tarefa:
+任务终态：
 ```
-
-&#123;
-"success": true,
-"task_id": "41c8bcb2-eb98-4da7-8081-7755bcc7be8d",
-"trace_id": "6480a230-7553-4dd1-a8e2-9131dab418a9",
-"data": &#123;
-"id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
-"version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
-"render_id": "75aaaa5f-e633-4006-9200-98d03f3542af",
-"audio_id": "75aaaa5f-e633-4006-9200-98d03f3542af",
-"duration": 41,
-"audio_url": "https://cdn.acedata2.cloud/suno/75aaaa5f-e633-4006-9200-98d03f3542af.m4a"
-&#125;
-&#125;
+{
+  "success": true,
+  "task_id": "41c8bcb2-eb98-4da7-8081-7755bcc7be8d",
+  "trace_id": "6480a230-7553-4dd1-a8e2-9131dab418a9",
+  "data": {
+    "id": "af0e104a-2a4c-40e0-9c70-7614566824a6",
+    "version_id": "c3f650a9-1c49-4e80-88ef-27deb9b16ce8",
+    "render_id": "75aaaa5f-e633-4006-9200-98d03f3542af",
+    "audio_id": "75aaaa5f-e633-4006-9200-98d03f3542af",
+    "duration": 41,
+    "audio_url": "https://cdn.acedata2.cloud/suno/75aaaa5f-e633-4006-9200-98d03f3542af.m4a"
+  }
+}
 ```
 
 成功导出的 `audio_url` 可用于下载或播放。音频链接可访问，并不能证明其他候选也具有工程导出资格。
 
-## Erros e recuperação
+## 错误与恢复
 
-| Resultado | Significado | Próxima etapa |
+| 结果 | 含义 | 下一步 |
 |---|---|---|
-| `project_version_conflict` / `project_candidate_stale`(409) | A versão do projeto foi alterada ou o candidato não pertence à versão atual. | `retrieve` Recrie o projeto mais recente e replique as modificações; não reproduza candidatos antigos. |
-| `bad_request` / `studio_state_invalid` / `studio_model_unsupported` (geralmente 400) | Os parâmetros, o estado da faixa, a duração do candidato ou o modelo não correspondem à operação. | Verifique o erro de estado final da tarefa e corrija a entrada; mantenha o projeto original quando o candidato não puder ser unido com segurança. |
-| `studio_audio_unavailable` / `studio_access_denied` / `content_rejected`(403) | O áudio de referência não está disponível para a operação do projeto, não há permissão de acesso ou a verificação de conteúdo foi recusada. | Verifique a origem do áudio e a tarefa `trace_id`; não considere um candidato já gerado como equivalente a uma música inteira exportável. |
-| `too_many_requests`(429) | A solicitação está sujeita a limitação de taxa. | Primeiro consulte a tarefa original e, em seguida, decida se deve iniciar uma nova operação com uma nova chave de idempotência. |
-| `studio_unavailable` / `studio_model_unavailable`(503) | O processamento do projeto ou o modelo selecionado está temporariamente indisponível. | Mantenha o resultado da tarefa original; tente novamente explicitamente mais tarde, sem alternar automaticamente o modelo. |
-| `studio_processing_failed` / tempo esgotado (500/504) | O processamento falhou ou o estado final é incerto. | Consulte usando `task_id` ou a chave de idempotência original para evitar gerações cobradas em duplicidade. |
+| `project_version_conflict` / `project_candidate_stale`（409） | 工程版本已变化，或候选不属于当前版本。 | `retrieve` 最新工程并重新规划修改；不要重放旧候选。 |
+| `bad_request` / `studio_state_invalid` / `studio_model_unsupported`（通常 400） | 参数、轨道状态、候选时长或模型与操作不匹配。 | 查看任务终态错误，修正输入；候选无法安全拼接时保留原工程。 |
+| `studio_audio_unavailable` / `studio_access_denied` / `content_rejected`（403） | 引用音频不可用于该工程操作、无权访问，或内容检查拒绝。 | 检查音频来源和任务 `trace_id`；不要把已生成候选等同于整曲可导出。 |
+| `too_many_requests`（429） | 请求受到频率限制。 | 先查询原任务，再决定是否以新幂等键发起新操作。 |
+| `studio_unavailable` / `studio_model_unavailable`（503） | 工程处理或所选模型暂时不可用。 | 保留原任务结果；稍后显式重试，不自动切换模型。 |
+| `studio_processing_failed` / 超时（500/504） | 处理失败或终态不确定。 | 按 `task_id` 或原幂等键查询，避免重复收费生成。 |
 
-Os projetos e candidatos estão vinculados ao aplicativo que os criou; use o aplicativo original para acessá-los. Persista a URL final do áudio exportado com sucesso e mantenha `trace_id` para facilitar a investigação.
+工程和候选与创建它们的应用绑定，请使用原应用访问。请持久化成功导出的最终音频 URL，并保留 `trace_id` 便于排查。
+```

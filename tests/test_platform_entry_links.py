@@ -52,6 +52,23 @@ class PlatformEntryLinksTests(unittest.TestCase):
                     self.assertTrue(payload["choices"][0]["message"]["content"])
                     self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
 
+    def test_dify_accepts_sonnet_5_5_chat_completions(self):
+        for language, locale, support_text, excluded_text in (
+            ("en", "en", "`claude-sonnet-5-5` now supports", "Messages-only models"),
+            ("zh-Hans", "zh-cn", "`claude-sonnet-5-5` 现已支持", "仅支持 Messages 的模型"),
+        ):
+            with self.subTest(language=language):
+                text = (ROOT / language / "integrations/dify.mdx").read_text()
+                self.assertIn(support_text, text)
+                self.assertIn(
+                    f"[Chat Completions](https://platform.acedata.cloud/documents/claude-chat-completion-integration?lang={locale})",
+                    text,
+                )
+                excluded_sentence = next(sentence for sentence in re.split(r"[.。]", text) if excluded_text in sentence)
+                self.assertNotIn("claude-sonnet-5-5", excluded_sentence)
+                self.assertIn("`gpt-4.1-mini`", text)
+                self.assertIn("`/v1/models`", text)
+
     def test_async_example_shows_submission_pending_and_complete_results(self):
         for language in ("en", "zh-Hans"):
             text = (ROOT / language / "concepts/async-tasks.mdx").read_text()
