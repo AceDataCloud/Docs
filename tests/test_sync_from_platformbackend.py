@@ -159,6 +159,13 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
 
 
 
+    def test_minimax_chat_and_video_guides_follow_their_own_categories(self) -> None:
+        for locale in ("en", "zh-Hans"):
+            prefix = f"{locale}/guides/minimax/minimax_"
+            self.assertEqual(sync.api_guide_group(prefix + "chat_completions"), ("comments", "MiniMax"))
+            for operation in ("videos", "tasks"):
+                self.assertEqual(sync.api_guide_group(prefix + operation), ("video", "MiniMax"))
+
     def test_api_guides_move_to_task_categories_and_new_guides_follow_on_sync(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
