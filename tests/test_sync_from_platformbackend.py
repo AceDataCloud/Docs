@@ -129,7 +129,7 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
         nav = json.loads((root / "scripts/data/coding-nav.generated.json").read_text(encoding="utf-8"))
         docs_json = json.loads((root / "docs.json").read_text(encoding="utf-8"))
         self.assertEqual(len(nav["locales"]), 15)
-        self.assertEqual(len(nav["routes"]), 25)
+        self.assertEqual(len(nav["routes"]), 26)
         self.assertTrue(all(set(route["paths"]) == set(nav["locales"]) for route in nav["routes"]))
         language_by_id = {
             language["language"]: language for language in docs_json["navigation"]["languages"]
@@ -150,7 +150,7 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
             self.assertTrue(all((root / f"{page}.mdx").is_file() for page in expected))
         self.assertEqual(
             len(next(group for group in language_by_id["zh-Hans"]["tabs"][0]["groups"] if group["group"] == "Coding")["pages"]),
-            25,
+            26,
         )
 
 
