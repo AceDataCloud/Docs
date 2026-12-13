@@ -1335,6 +1335,8 @@ def api_guide_group(page: str) -> tuple[str, str] | None:
             return "globe", "Embeddings"
     if service in {"gemini", "grok"} and operation.endswith(("_videos", "_tasks")):
         return "video", service.title() + " Video"
+    if service == "minimax" and operation == "minimax_chat_completions":
+        return "comments", "MiniMax"
     if service == "flux" and operation == "flux_generate_video":
         return "video", "FLUX Video"
     return group
