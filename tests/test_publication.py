@@ -81,13 +81,19 @@ class PublicationTests(unittest.TestCase):
                 file = root / "en" / routes[key]
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text("[`Tasks`](development_maestro_tasks.md#result) [Platform](/documents/example) "
-                                "[Pending](development_waiting.md)\n\n`[Example](development_maestro_tasks.md)`")
-            catalogs = {"en": {"records": {key: {"aliases": ["waiting-guide"]} for key in routes}}}
+                                "[Pending](development_waiting.md) [Published](https://platform.acedata.cloud/documents/tasks#result)\n\n"
+                                "`[Example](development_maestro_tasks.md)`")
+            catalogs = {"en": {"records": {
+                "development_maestro_videos": {"aliases": ["videos"]},
+                "development_maestro_tasks": {"aliases": ["tasks"]},
+                "development_waiting": {"aliases": ["waiting-guide"]},
+            }}}
             sync.rewrite_generated_links(root, catalogs, routes)
             result = (root / "en" / routes["development_maestro_videos"]).read_text()
             self.assertIn("[`Tasks`](/en/guides/maestro/tasks#result)", result)
             self.assertIn("[Platform](https://platform.acedata.cloud/documents/example)", result)
             self.assertIn("[Pending](https://platform.acedata.cloud/documents/waiting-guide)", result)
+            self.assertIn("[Published](/en/guides/maestro/tasks#result)", result)
             self.assertIn("`[Example](development_maestro_tasks.md)`", result)
 
     def test_existing_legacy_locale_pages_remain_in_the_reconciliation_scope(self):

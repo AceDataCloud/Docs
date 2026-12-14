@@ -78,7 +78,7 @@ EXCLUDED_SERVICES = {
     "riffusion",
     "udio",
 }
-DOC_ONLY_SERVICES = {"coding"}
+DOC_ONLY_SERVICES = {"coding", "platform"}
 
 # Hold these operations even when the Backend mapping has not yet refreshed.
 PRIVATE_API_PATHS = {
@@ -829,14 +829,14 @@ def load_exact_doc_records(
     backend_dir: Path,
     services: list[dict[str, Any]],
     path: Path = EXACT_MAP_PATH,
-) -> dict[str, dict[str, str]]:
+) -> dict[str, dict[str, Any]]:
     bundle = load_json(path)
     records = bundle.get("records") if isinstance(bundle, dict) else None
     if bundle.get("schema_version") != 1 or not isinstance(records, list):
         raise RuntimeError("Invalid Coding document map")
 
     aliases = {service["alias"] for service in services} | DOC_ONLY_SERVICES
-    result: dict[str, dict[str, str]] = {}
+    result: dict[str, dict[str, Any]] = {}
     output_paths: set[str] = set()
     for record in records:
         source_key = record.get("source_doc_key")
@@ -864,6 +864,7 @@ def load_exact_doc_records(
             "service_alias": service_alias,
             "output_path": output_path,
             "canonical_alias": record["canonical_alias"],
+            "show_in_navigation": record.get("show_in_navigation", True),
         }
     return result
 
@@ -871,7 +872,7 @@ def load_exact_doc_records(
 def build_doc_service_map(
     services: list[dict[str, Any]],
     backend_dir: Path,
-    exact_records: dict[str, dict[str, str]] | None = None,
+    exact_records: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str | None]:
     path_to_alias: dict[str, str] = {}
     for service in services:
@@ -1429,7 +1430,7 @@ def refresh_generated_navigation(root: Path, languages: list[str], exact_records
         for group in groups:
             if group.get("group") == "Coding":
                 group["pages"] = [f"{locale}/{r['output_path'].removesuffix('.mdx')}" for r in exact_records.values()
-                                  if (root / locale / r["output_path"]).is_file()]
+                                  if r.get("show_in_navigation", True) and (root / locale / r["output_path"]).is_file()]
         organize_api_guides(root, locale, groups)
         known: list[str] = []
         collect_page_paths(tabs, known)
@@ -1448,8 +1449,19 @@ def refresh_generated_navigation(root: Path, languages: list[str], exact_records
 def rewrite_generated_links(root: Path, catalogs: dict[str, Any], routes: dict[str, Path]) -> None:
     """Resolve source-file and platform-relative links in the output namespace."""
     for language, catalog in catalogs.items():
+        local_guides = {
+            f"/documents/{alias}": "/" + str((Path(language) / relative).with_suffix(""))
+            for key, relative in routes.items() if (root / language / relative).is_file()
+            for alias in catalog["records"][key].get("aliases", [])
+        }
+
         def destination(target: str) -> str:
             parsed = urlsplit(target)
+            same_platform = (not parsed.scheme and not parsed.netloc) or (
+                parsed.scheme == "https" and parsed.netloc == "platform.acedata.cloud"
+            )
+            if same_platform and not parsed.query and parsed.path in local_guides:
+                return local_guides[parsed.path] + ("#" + parsed.fragment if parsed.fragment else "")
             if parsed.scheme or parsed.netloc or not parsed.path:
                 return target
             if parsed.path.startswith("/documents/"):

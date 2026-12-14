@@ -4,6 +4,8 @@
 import json
 from pathlib import Path
 
+from sync_from_platformbackend import MORE_GUIDES
+
 ROOT = Path(__file__).resolve().parents[1]
 EXACT_MAP = ROOT / "scripts" / "data" / "coding-docs-map.json"
 OUTPUT = ROOT / "scripts" / "data" / "coding-nav.generated.json"
@@ -20,6 +22,7 @@ def generate() -> dict[str, object]:
             "paths": {locale: f"{locale}/{record['output_path'].removesuffix('.mdx')}" for locale in LOCALES},
         }
         for record in bundle["records"]
+        if record.get("show_in_navigation", True)
     ]
     return {
         "schema_version": 1,
@@ -50,6 +53,10 @@ def publish_navigation(docs_config: dict[str, object], generated: dict[str, obje
             "pages": pages,
         }
         indexes = [index for index, group in enumerate(groups) if group.get("group") == "Coding"]
+        more = next((group for group in groups if group.get("group") == MORE_GUIDES[locale]), None)
+        if more:
+            previous = {page for index in indexes for page in groups[index]["pages"]}
+            more["pages"] = sorted((set(more["pages"]) | previous) - set(pages))
         if indexes:
             groups[indexes[0]] = coding_group
             for index in reversed(indexes[1:]):
