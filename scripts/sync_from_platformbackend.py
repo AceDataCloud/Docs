@@ -1301,6 +1301,7 @@ API_GUIDE_GROUPS = {
     "luma": ("video", "Luma"),
     "wan": ("video", "Wan"),
     "happyhorse": ("video", "HappyHorse"),
+    "magi": ("video", "MAGI"),
     "minimax": ("video", "MiniMax"),
     "maestro": ("video", "Maestro"),
     "dreamina": ("video", "Dreamina"),
