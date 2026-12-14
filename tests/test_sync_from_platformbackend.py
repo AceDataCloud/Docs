@@ -151,12 +151,13 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
                 for route in nav["routes"]
                 if (root / f"{route['paths'][locale]}.mdx").is_file()
             ]
-            self.assertEqual(coding_groups[0]["pages"], expected)
+            self.assertEqual(coding_groups[0]["pages"], [
+                page for page in expected if sync.api_guide_group(page) is None
+            ])
+            published = []
+            sync.collect_page_paths(language_by_id[locale]["tabs"], published)
+            self.assertTrue(set(expected).issubset(published))
             self.assertTrue(all((root / f"{page}.mdx").is_file() for page in expected))
-        self.assertEqual(
-            len(next(group for group in language_by_id["zh-Hans"]["tabs"][0]["groups"] if group["group"] == "Coding")["pages"]),
-            len(active_aliases),
-        )
 
 
 

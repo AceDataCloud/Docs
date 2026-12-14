@@ -52,6 +52,58 @@ class PlatformEntryLinksTests(unittest.TestCase):
                     self.assertTrue(payload["choices"][0]["message"]["content"])
                     self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
 
+    def test_localized_quickstarts_pair_current_requests_with_response_json(self):
+        spec = json.loads((ROOT / "openapi/claude.json").read_text())
+        schema = spec["paths"]["/v1/chat/completions"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        pages = [page for page in ROOT.glob("*/quickstart.mdx") if page.parent.name not in ("en", "zh-Hans")]
+        self.assertTrue(pages)
+        for page in pages:
+            with self.subTest(page=page):
+                text = page.read_text()
+                tabs = re.findall(r'<Tab title="([^"]+)">\n(.*?)\n</Tab>', text, re.S)
+                self.assertEqual([title for title, _ in tabs], ["cURL", "Python", "JavaScript"])
+                for title, body in tabs:
+                    blocks = re.findall(r"```([^\n]*)\n(.*?)\n```", body, re.S)
+                    self.assertEqual(len(blocks), 2)
+                    request, result = blocks
+                    self.assertEqual(result[0], "json")
+                    self.assertNotIn("claude-sonnet-4-20250514", request[1])
+                    model = re.search(r'model"?:\s*"([^"]+)"', request[1]).group(1)
+                    self.assertIn(model, schema["properties"]["model"]["enum"])
+                    for field in schema["required"]:
+                        self.assertRegex(request[1], rf'{field}"?:')
+                    self.assertIn('"Hello"', request[1])
+                    payload = json.loads(result[1])
+                    self.assertEqual(payload["model"], model)
+                    self.assertEqual(payload["object"], "chat.completion")
+                    self.assertEqual(payload["choices"][0]["message"]["content"], "Hello! How can I help you today?")
+                    self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
+                    self.assertIn("choices[0].message.content", text)
+
+    def test_localized_quickstarts_keep_general_key_steps_and_platform_help(self):
+        for page in ROOT.glob("*/quickstart.mdx"):
+            if page.parent.name in ("en", "zh-Hans"):
+                continue
+            with self.subTest(page=page):
+                text = page.read_text()
+                locale = "zh-tw" if page.parent.name == "zh-Hant" else page.parent.name
+                self.assertIn(f"platform.acedata.cloud/console/applications?lang={locale}", text)
+                self.assertIn("General application", text)
+                self.assertIn("Initialize General Application", text)
+                self.assertIn(IMAGE_ROOT + "get-api-key-en.png", text)
+                self.assertLess(text.index("get-api-key-en.png"), text.index("curl --fail-with-body"))
+                self.assertIn(f"platform.acedata.cloud/models?lang={locale}", text)
+                self.assertIn(f"platform.acedata.cloud/documents/acedatacloud-sdk?lang={locale}", text)
+                self.assertIn(f'href="https://platform.acedata.cloud/documents/claude-chat-completion-integration?lang={locale}"', text)
+                self.assertNotIn("create-api-key", text)
+                self.assertNotIn("platform-credential-create", text)
+                self.assertNotIn("docs.acedata.cloud", text)
+
+    def test_introductions_do_not_promote_retired_image_models(self):
+        for page in ROOT.glob("*/introduction.mdx"):
+            with self.subTest(page=page):
+                self.assertNotIn("DALL·E", page.read_text())
+
     def test_dify_accepts_sonnet_5_5_chat_completions(self):
         for language, locale, support_text, excluded_text in (
             ("en", "en", "`claude-sonnet-5-5` now supports", "Messages-only models"),
