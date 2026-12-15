@@ -539,13 +539,17 @@ def title_from_t_key(key: str) -> str:
     return key.replace("_", " ").title()
 
 
-def resolve_t_keys(value: Any) -> Any:
+def resolve_t_keys(value: Any, english: dict[str, str] | None = None) -> Any:
     if isinstance(value, str):
-        return re.sub(r"\$t\(([^)]+)\)", lambda match: title_from_t_key(match.group(1)), value)
+        return re.sub(r"\$t\(([^)]+)\)", lambda match: (english or {}).get(match[1], title_from_t_key(match[1])), value)
     if isinstance(value, dict):
-        return {key: resolve_t_keys(item) for key, item in value.items()}
+        english = value.get("x-english-translations", english)
+        return {
+            key: resolve_t_keys(item, english) for key, item in value.items()
+            if key not in {"translations", "x-english-translations"}
+        }
     if isinstance(value, list):
-        return [resolve_t_keys(item) for item in value]
+        return [resolve_t_keys(item, english) for item in value]
     return value
 
 
@@ -808,6 +812,7 @@ def merge_openapi_specs(backend_dir: Path, service: dict[str, Any]) -> dict[str,
         spec = load_openapi_spec(backend_dir, api["id"])
         if not spec:
             raise RuntimeError(f"Missing public OpenAPI spec for {api.get('id')} ({service.get('alias')})")
+        spec = resolve_t_keys(spec)
         if spec.get("x-private"):
             continue
         merged["paths"].update({path: operation for path, operation in spec.get("paths", {}).items()

@@ -14,6 +14,11 @@ SPEC.loader.exec_module(sync)
 
 
 class SyncFromPlatformBackendTests(unittest.TestCase):
+    def test_authored_english_openapi_text_is_published_without_localization_metadata(self):
+        spec = {"description": "$t(magi_duration)", "translations": {"magi_duration": "时长"},
+                "x-english-translations": {"magi_duration": "Duration in seconds."}}
+        self.assertEqual(sync.resolve_t_keys(spec), {"description": "Duration in seconds."})
+
     def test_flux_video_beta_is_published_alongside_image_and_task_specs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             backend = Path(temporary_directory)
