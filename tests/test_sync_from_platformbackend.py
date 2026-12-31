@@ -227,7 +227,6 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
             (backend / "docs").mkdir()
             names = ("hailuo", "producer", "luma", "tripo", "digitalhuman", "sora", "pixverse")
             services = [{"alias": name, "private": True} for name in (*names, "face")]
-            services.append({"alias": "other", "catalog_hidden": True})
             sync.write_json(backend / "cost/service_api_mapping.json", services)
             self.assertEqual([s["alias"] for s in sync.load_services(backend, {*names, "face"})], ["face"])
             records = {"mcp_veo": {}, "development_veo_tasks": {}}
@@ -239,26 +238,6 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
             routes, excluded = sync.publication_routes(backend, {"records": records}, {}, {})
             self.assertEqual(set(routes), {"mcp_veo", "development_veo_tasks"})
             self.assertEqual(len(excluded), 2 * len(names))
-
-    def test_withdrawal_removes_managed_files_before_navigation_rebuild(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            tabs = [{"tab": "Guides", "groups": []},
-                    {"tab": "MCP", "groups": [{"pages": ["en/mcp/luma", "en/mcp/overview"]}]},
-                    {"tab": "API", "groups": [{"openapi": {"source": "/openapi/digitalhuman.json"}}]}]
-            sync.write_json(root / "docs.json", {"navigation": {"languages": [{"language": "en", "tabs": tabs}]}})
-            keep = ["en/mcp/overview.mdx", "en/mcp/veo.mdx", "en/guides/veo/veo_tasks.mdx", "openapi/face.json"]
-            removed = ["en/mcp/luma.mdx", "en/guides/digitalhuman/digitalhuman_tasks.mdx",
-                       "fi/mcp/tripo.mdx", "openapi/digitalhuman.json", "openapi/hailuo.json"]
-            for name in keep + removed:
-                page = root / name
-                page.parent.mkdir(parents=True, exist_ok=True)
-                page.write_text("content")
-            for _ in range(2):
-                sync.refresh_generated_navigation(root, ["en", "fi"], {})
-                self.assertTrue(all((root / p).is_file() for p in keep))
-                self.assertFalse(any((root / p).exists() for p in removed))
-                self.assertNotRegex((root / "docs.json").read_text(), "luma|digitalhuman|hailuo|tripo")
 
     def test_unconfigured_or_unknown_guide_categories_remain_discoverable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -772,7 +772,7 @@ def load_services(backend_dir: Path, documented_aliases: set[str]) -> list[dict[
     return [
         service
         for service in services
-        if service.get("alias") not in EXCLUDED_SERVICES and not service.get("catalog_hidden")
+        if service.get("alias") not in EXCLUDED_SERVICES
         and (not service.get("private") or service.get("alias") in documented_aliases)
     ]
 
@@ -1367,19 +1367,7 @@ def organize_api_guides(root: Path, locale: str, groups: list[dict[str, Any]]) -
         category.setdefault("pages", []).append(group)
 
 
-def remove_withdrawn_outputs(root: Path, languages: list[str]) -> None:
-    """Prune only managed outputs, including locales absent from the current navigation."""
-    for alias in EXCLUDED_SERVICES:
-        (root / "openapi" / f"{alias}.json").unlink(missing_ok=True)
-        for locale in languages:
-            mcp = root / locale / "mcp" / f"{alias.replace('-', '_')}.mdx"
-            mcp.unlink(missing_ok=True)
-            for page in (root / locale / "guides" / alias).glob("*.mdx"):
-                page.unlink()
-
-
 def refresh_generated_navigation(root: Path, languages: list[str], exact_records: dict[str, Any]) -> None:
-    remove_withdrawn_outputs(root, languages)
     config = load_json(root / "docs.json")
     specs = discoverable_openapi_specs(root)
     spec_paths = {str(spec.relative_to(root)) for spec in specs}
