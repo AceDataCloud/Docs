@@ -185,7 +185,7 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
                 "en/guides/acemusic/acemusic_audios",
                 "en/guides/openai/openai_images_generations",
                 "en/guides/openai/openai_embeddings",
-                "en/guides/digitalhuman/digitalhuman_videos",
+                "en/guides/veo/veo_videos",
             ]
             for page in pages:
                 path = root / f"{page}.mdx"
@@ -214,40 +214,51 @@ class SyncFromPlatformBackendTests(unittest.TestCase):
             }])
             self.assertEqual(by_icon["image"]["pages"][0]["group"], "GPT Image")
             self.assertEqual(by_icon["globe"]["pages"][0]["group"], "Embeddings")
-            self.assertEqual(by_icon["video"]["pages"], [{"group": "Digital Human", "pages": [pages[4]], "hidden": True}])
+            self.assertEqual(by_icon["video"]["pages"], [{"group": "Veo", "pages": [pages[4]]}])
             self.assertFalse(any(group["group"] == "More guides" for group in groups))
             sync.refresh_generated_navigation(root, ["en"], {})
             self.assertEqual(first, sync.load_json(root / "docs.json"))
 
-    def test_unlisted_digitalhuman_bookmarks_survive_sync_outside_public_indexes(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            previous = Path(__file__).resolve().parents[1]
-            output = Path(temporary_directory)
-            languages = sync.get_docs_languages(previous)
-            backend = output / "backend"
-            spec = sync.load_json(previous / sync.DIGITALHUMAN_OPENAPI)
-            apis = []
-            for number, (path, operation) in enumerate(spec["paths"].items()):
-                api_id = str(number)
-                apis.append({"id": api_id, "path": path})
-                sync.write_json(backend / f"openapi/{api_id}.json", {"paths": {path: operation}})
-            service = {"alias": "digitalhuman", "display_name": "Digital Human", "private": True, "apis": apis}
-            sync.write_json(backend / "cost/service_api_mapping.json", [service])
-            self.assertEqual(sync.load_services(backend, {"digitalhuman"}), [])
-            sync.retain_digitalhuman_bookmarks(previous, output, backend, languages)
-            kept = sync.load_json(output / sync.DIGITALHUMAN_OPENAPI)
-            self.assertEqual(set(kept["paths"]), set(spec["paths"]))
-            for locale in languages:
-                guides = output / locale / "guides/digitalhuman"
-                self.assertEqual(sorted(p.stem for p in guides.iterdir()), ["digitalhuman_tasks", "digitalhuman_videos"])
-            sync.write_json(output / "docs.json", sync.load_json(previous / "docs.json"))
-            sync.refresh_generated_navigation(output, languages, {})
-            for locale in sync.load_json(output / "docs.json")["navigation"]["languages"]:
-                tabs = locale["tabs"]
-                api_group = next(g for tab in tabs for g in tab["groups"] if g.get("openapi", {}).get("source") == "/openapi/digitalhuman.json")
-                self.assertTrue(api_group["hidden"])
-                index = output / locale["language"] / "api-reference.mdx"
-                self.assertNotIn("digitalhuman", index.read_text())
+    def test_withdrawn_services_cannot_return_from_stale_publication_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            backend = root / "backend"
+            (backend / "cost").mkdir(parents=True)
+            (backend / "docs").mkdir()
+            names = ("hailuo", "producer", "luma", "tripo", "digitalhuman", "sora", "pixverse")
+            services = [{"alias": name, "private": True} for name in (*names, "face")]
+            services.append({"alias": "other", "catalog_hidden": True})
+            sync.write_json(backend / "cost/service_api_mapping.json", services)
+            self.assertEqual([s["alias"] for s in sync.load_services(backend, {*names, "face"})], ["face"])
+            records = {"mcp_veo": {}, "development_veo_tasks": {}}
+            for alias in names:
+                records[f"development_{alias}_tasks"] = {}
+                records[f"mcp_{alias}"] = {}
+            for key in records:
+                (backend / "docs" / f"{key}.md").write_text("source")
+            routes, excluded = sync.publication_routes(backend, {"records": records}, {}, {})
+            self.assertEqual(set(routes), {"mcp_veo", "development_veo_tasks"})
+            self.assertEqual(len(excluded), 2 * len(names))
+
+    def test_withdrawal_removes_managed_files_before_navigation_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tabs = [{"tab": "Guides", "groups": []},
+                    {"tab": "MCP", "groups": [{"pages": ["en/mcp/luma", "en/mcp/overview"]}]},
+                    {"tab": "API", "groups": [{"openapi": {"source": "/openapi/digitalhuman.json"}}]}]
+            sync.write_json(root / "docs.json", {"navigation": {"languages": [{"language": "en", "tabs": tabs}]}})
+            keep = ["en/mcp/overview.mdx", "en/mcp/veo.mdx", "en/guides/veo/veo_tasks.mdx", "openapi/face.json"]
+            removed = ["en/mcp/luma.mdx", "en/guides/digitalhuman/digitalhuman_tasks.mdx",
+                       "fi/mcp/tripo.mdx", "openapi/digitalhuman.json", "openapi/hailuo.json"]
+            for name in keep + removed:
+                page = root / name
+                page.parent.mkdir(parents=True, exist_ok=True)
+                page.write_text("content")
+            for _ in range(2):
+                sync.refresh_generated_navigation(root, ["en", "fi"], {})
+                self.assertTrue(all((root / p).is_file() for p in keep))
+                self.assertFalse(any((root / p).exists() for p in removed))
+                self.assertNotRegex((root / "docs.json").read_text(), "luma|digitalhuman|hailuo|tripo")
 
     def test_unconfigured_or_unknown_guide_categories_remain_discoverable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

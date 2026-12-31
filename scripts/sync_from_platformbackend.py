@@ -33,7 +33,6 @@ SHARED_GUIDE_ALIASES = {"kling_assets": ("kling_elements", "kling_voices")}
 TRANSACTION_FILE = ".docs-sync-transaction.json"
 BACKUP_DIR = ".docs-sync-backup"
 EXACT_MAP_PATH = Path(__file__).parent / "data" / "coding-docs-map.json"
-DIGITALHUMAN_OPENAPI = Path("openapi/digitalhuman.json")
 LEGACY_FACE_OPENAPI = Path("openapi/face.json")
 LEGACY_FACE_PATHS = frozenset({
     "/face/analyze", "/face/beautify", "/face/cartoon", "/face/change-age",
@@ -70,7 +69,12 @@ LANGUAGE_SOURCE_DIRS: dict[str, str] = {
     "sr": "sr",
 }
 
+# This is a publication boundary, independent of API availability. An existing
+# spec or a stale translated guide must not make these services discoverable.
 EXCLUDED_SERVICES = {
+    "hailuo", "luma", "producer", "tripo",
+    "kickart", "tiktok", "tw", "headshots", "drawai", "qrart", "sora",
+    "adsl-http-proxy", "adsl_http_proxy", "adsl", "image-classification",
     "chatdoc",
     "digitalhuman",
     "pika",
@@ -97,6 +101,7 @@ SKIP_DOC_KEYS = {
     "application_remaining_amount",
     "nexior_vercel_deployment",
     "acedatacloud_chat_api_integration_article",
+    "captcha_classification_universal",
     "tw_comments",
     "tw_posts",
     "tw_users",
@@ -767,7 +772,7 @@ def load_services(backend_dir: Path, documented_aliases: set[str]) -> list[dict[
     return [
         service
         for service in services
-        if service.get("alias") not in EXCLUDED_SERVICES
+        if service.get("alias") not in EXCLUDED_SERVICES and not service.get("catalog_hidden")
         and (not service.get("private") or service.get("alias") in documented_aliases)
     ]
 
@@ -1133,29 +1138,6 @@ def sync_openapi(backend_dir: Path, output_dir: Path, services: list[dict[str, A
     log(f"  wrote {generated} OpenAPI specs")
 
 
-def retain_digitalhuman_bookmarks(previous: Path, output: Path, backend: Path, languages: list[str]) -> None:
-    """Retain existing guide URLs and refresh previously published operations."""
-    for language in languages:
-        for guide in ("digitalhuman_tasks.mdx", "digitalhuman_videos.mdx"):
-            path = Path(language) / "guides/digitalhuman" / guide
-            if (previous / path).is_file():
-                (output / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(previous / path, output / path)
-
-    if not (previous / DIGITALHUMAN_OPENAPI).is_file():
-        return
-    old_paths = load_json(previous / DIGITALHUMAN_OPENAPI)["paths"]
-    services = load_json(backend / "cost/service_api_mapping.json")
-    service = next((s for s in services if s["alias"] == "digitalhuman"), None)
-    if service:
-        apis = [api for api in service["apis"] if api.get("path") in old_paths]
-        spec = merge_openapi_specs(backend, {**service, "apis": apis})
-        if spec:
-            spec["paths"] = {path: op for path, op in spec["paths"].items() if path in old_paths}
-            if spec["paths"]:
-                write_json(output / DIGITALHUMAN_OPENAPI, spec)
-
-
 def sync_legacy_face_openapi(backend_dir: Path, output_dir: Path, previous_dir: Path) -> None:
     """Refresh two request fields at the already-published Face OpenAPI URL."""
     previous = previous_dir / LEGACY_FACE_OPENAPI
@@ -1207,6 +1189,12 @@ MORE_GUIDES = {
 }
 
 
+def excluded_document(key: str) -> bool:
+    if key.startswith("mcp_"):
+        return key.removeprefix("mcp_").replace("_", "-") in EXCLUDED_SERVICES
+    return any(key.startswith(f"development_{alias}_") for alias in EXCLUDED_SERVICES)
+
+
 def publication_routes(backend_dir: Path, catalog: dict[str, Any], doc_service_map: dict[str, str | None],
                        exact_records: dict[str, Any]) -> tuple[dict[str, Path], dict[str, str]]:
     routes = {}
@@ -1217,7 +1205,7 @@ def publication_routes(backend_dir: Path, catalog: dict[str, Any], doc_service_m
         if not source.is_file():
             excluded[key] = "no_repository_source"
             continue
-        if doc_key in SKIP_DOC_KEYS or any(key.startswith(f"development_{alias}_") for alias in EXCLUDED_SERVICES):
+        if doc_key in SKIP_DOC_KEYS or excluded_document(key) or doc_service_map.get(doc_key) in EXCLUDED_SERVICES:
             excluded[key] = "publication_hold"
             continue
         if key.startswith("mcp_"):
@@ -1302,18 +1290,14 @@ API_GUIDE_GROUPS = {
     "veo": ("video", "Veo"),
     "seedance": ("video", "Seedance"),
     "kling": ("video", "Kling"),
-    "hailuo": ("video", "Hailuo"),
-    "luma": ("video", "Luma"),
     "wan": ("video", "Wan"),
     "happyhorse": ("video", "HappyHorse"),
     "magi": ("video", "MAGI"),
     "minimax": ("video", "MiniMax"),
     "maestro": ("video", "Maestro"),
     "dreamina": ("video", "Dreamina"),
-    "digitalhuman": ("video", "Digital Human"),
     "suno": ("music", "Suno"),
     "acemusic": ("music", "ACE Music"),
-    "producer": ("music", "Producer"),
     "fish": ("music", "Fish Audio"),
     "serp": ("globe", "Google Search"),
     "webextrator": ("globe", "WebExtrator"),
@@ -1380,12 +1364,22 @@ def organize_api_guides(root: Path, locale: str, groups: list[dict[str, Any]]) -
         pages.sort(key=lambda page: (page.endswith("_tasks"),
                                      name == "Fish Audio" and not page.endswith("/fish_tts"), page))
         group = {"group": name, "pages": pages}
-        if name == API_GUIDE_GROUPS["digitalhuman"][1]:
-            group["hidden"] = True
         category.setdefault("pages", []).append(group)
 
 
+def remove_withdrawn_outputs(root: Path, languages: list[str]) -> None:
+    """Prune only managed outputs, including locales absent from the current navigation."""
+    for alias in EXCLUDED_SERVICES:
+        (root / "openapi" / f"{alias}.json").unlink(missing_ok=True)
+        for locale in languages:
+            mcp = root / locale / "mcp" / f"{alias.replace('-', '_')}.mdx"
+            mcp.unlink(missing_ok=True)
+            for page in (root / locale / "guides" / alias).glob("*.mdx"):
+                page.unlink()
+
+
 def refresh_generated_navigation(root: Path, languages: list[str], exact_records: dict[str, Any]) -> None:
+    remove_withdrawn_outputs(root, languages)
     config = load_json(root / "docs.json")
     specs = discoverable_openapi_specs(root)
     spec_paths = {str(spec.relative_to(root)) for spec in specs}
@@ -1407,12 +1401,9 @@ def refresh_generated_navigation(root: Path, languages: list[str], exact_records
                     directory = f"api-reference/{spec.stem}" if locale == "zh-Hans" else f"{locale}/api-reference/{spec.stem}"
                     api_tab["groups"].append({"group": load_json(spec)["info"]["title"],
                                                "openapi": {"source": source, "directory": directory}})
-            for group in api_tab["groups"]:
-                if group.get("openapi", {}).get("source") == f"/{DIGITALHUMAN_OPENAPI}":
-                    group["hidden"] = True
             index_path = f"{locale}/api-reference"
             cards = [f'<Card title="{html.escape(load_json(spec)["info"]["title"], quote=True)}" href="/openapi/{spec.name}">OpenAPI JSON</Card>'
-                     for spec in specs if spec.relative_to(root) != DIGITALHUMAN_OPENAPI]
+                     for spec in specs]
             write_text(root / f"{index_path}.mdx", "---\ntitle: " + yaml_quote(api_tab["tab"])
                        + '\n---\n\n<CardGroup cols={2}>\n' + "\n".join(cards) + "\n</CardGroup>\n")
             if not any(index_path in group.get("pages", []) for group in api_tab["groups"]):
@@ -1591,7 +1582,6 @@ def main() -> int:
         sync_legacy_face_openapi(backend_dir, staging_dir, output_dir)
         results = sync_document_pages(backend_dir, staging_dir, output_dir, catalogs, routes,
                                       {service["alias"]: service for service in services})
-        retain_digitalhuman_bookmarks(output_dir, staging_dir, backend_dir, languages)
         refresh_generated_navigation(staging_dir, languages, exact_records)
         rewrite_generated_links(staging_dir, catalogs, routes)
         neutralize_generated_tree(staging_dir, denylist)
